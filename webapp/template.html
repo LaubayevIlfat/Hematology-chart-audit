@@ -1523,8 +1523,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     els.saveStatus.textContent = "";
     try {
       var r = await downloads.save({ filename: filename, data: data });
-      els.saveStatus.textContent = r.status === "saved" ? "Файл «" + filename + "» сохранён приложением Claude (папка загрузок или окно сохранения)." : "Файл «" + filename + "» передан приложению Claude: сохраните его в открывшемся окне или в панели загрузок. Если файла нет, нажмите «Выделить отчёт (для вставки в Word)».";
-    } catch (e) { els.saveStatus.textContent = (e && e.code === "declined") ? "Сохранение отменено." : "Не удалось сохранить файл. Нажмите «Выделить отчёт (для вставки в Word)» или «Копировать текст» и вставьте в Word."; }
+      els.saveStatus.textContent = r.status === "saved" ? "Файл «" + filename + "» передан приложению Claude (ответ: saved, " + Math.round((data.length || data.byteLength || 0) / 1024 * 10) / 10 + " КБ). Если его нет в папке загрузок, это решает само приложение или браузер: нажмите «Выделить отчёт (для вставки в Word)»." : "Файл «" + filename + "» передан приложению Claude: сохраните его в открывшемся окне или в панели загрузок. Если файла нет, нажмите «Выделить отчёт (для вставки в Word)».";
+    } catch (e) { els.saveStatus.textContent = (e && e.code === "declined") ? "Сохранение отменено." : "Не удалось сохранить файл (код ответа приложения: " + ((e && e.code) || "нет") + (e && e.message ? "; " + String(e.message).slice(0, 160) : "") + "). Нажмите «Выделить отчёт (для вставки в Word)» или «Копировать текст» и вставьте в Word."; }
   }
   $("saveMd").addEventListener("click", function () { save(stamp() + ".md", fullText); });
   // ---------- DOCX export (JSZip + hand-written OOXML) ----------
