@@ -123,6 +123,9 @@ fieldset.mode { border: 1px solid var(--line); border-radius: 6px; padding: 8px 
 .docs { display: flex; flex-direction: column; gap: 6px; }
 .docrow { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: .88rem; }
 button.small { padding: 4px 10px; font-size: .82rem; }
+.savedbox { display: flex; flex-direction: column; gap: 8px; }
+.savedbox[hidden] { display: none; }
+.docrow.current { border-color: var(--c3); }
 .copybox[hidden] { display: none; }
 .copybox { display: flex; flex-direction: column; gap: 8px; }
 .copybox textarea { min-height: 220px; }
@@ -274,7 +277,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   </header>
 
   <div class="notice" role="note">
-    <strong>Вспомогательный разбор.</strong> Итоговое заключение выносит врач-эксперт. Основа разбора — база данных программы (правила навыка и выжимки обзоров); решение и рекомендации в проекте заключения предложены ИИ, эксперт дополняет их сам. Текст истории уходит в Claude с вашего аккаунта и расходует ваш лимит. Страница ничего не сохраняет после закрытия.
+    <strong>Вспомогательный разбор.</strong> Итоговое заключение выносит врач-эксперт. Основа разбора — база данных программы (правила навыка и выжимки обзоров); решение и рекомендации в проекте заключения предложены ИИ, эксперт дополняет их сам. Текст истории уходит в Claude с вашего аккаунта и расходует ваш лимит. Исходный текст истории страница не сохраняет; готовая экспертиза (без идентификаторов) хранится только в этом браузере, пока вы не нажмёте «Работа завершена».
   </div>
 
   <section class="card" id="s0">
@@ -333,6 +336,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
 
   <section class="card" id="s3" hidden>
     <h2><span class="step">3</span> Экспертиза</h2>
+    <div class="savedbox" id="savedBox" hidden></div>
     <div class="progress">
       <div class="bar" aria-hidden="true"><i id="barFill"></i></div>
       <div class="status" id="phase" aria-live="polite"></div>
@@ -343,6 +347,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       <button id="saveDoc" class="ghost">Сохранить в Word (.docx)</button>
       <button id="copy" class="ghost">Копировать текст</button>
       <button id="selectRep" class="ghost">Выделить отчёт (для вставки в Word)</button>
+      <button id="finishWork" class="ghost">Работа завершена</button>
       <span class="status" id="saveStatus" aria-live="polite"></span>
     </div>
     <div class="copybox" id="copyBox" hidden>
@@ -461,6 +466,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     textInfo: $("textInfo"), confirm: $("confirm"), run: $("run"), stop: $("stop"), runStatus: $("runStatus"),
     s3: $("s3"), phase: $("phase"), bar: $("barFill"), report: $("report"), counters: $("counters"),
     saveRow: $("saveRow"), saveStatus: $("saveStatus"), expNo: $("expNo"), histNo: $("histNo") };
+  var SKEY = "expertiza-saved-v1", SAVED_MAX = 8, curId = null, saveTimer = null, restoring = false;
   var sample = null, downloads = null, ctl = null, fullText = "", RUN_HIST = "", RUN_SUFFIX = "", RUN_EXP = "", HF_SIG = "";
 
   // ---------- Capabilities ----------
@@ -1309,6 +1315,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   var pending = false, latest = "";
   function render(text) {
     latest = text;
+    if (typeof curId !== "undefined" && curId && !restoring) sSchedule();
     if (pending) return; pending = true;
     requestAnimationFrame(function () { pending = false; els.report.innerHTML = md(latest); });
   }
@@ -1334,6 +1341,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
 
   els.run.addEventListener("click", async function () {
     if (!sample) return;
+    curId = String(Date.now());
     var chart = els.text.value.trim();
     ctl = new AbortController();
     els.run.disabled = true; els.stop.hidden = false; els.s3.hidden = false;
@@ -1553,5 +1561,76 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     var ok = false; try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
     els.saveStatus.textContent = ok ? "Отчёт выделен и скопирован с форматированием: вставьте в Word." : "Отчёт выделен: нажмите Ctrl+C (на Mac ⌘C) и вставьте в Word.";
   });
+  // ---------- Сохранение экспертиз в браузере до нажатия «Работа завершена» ----------
+  // Хранится только готовый (обезличенный) текст экспертизы; исходный текст истории не сохраняется.
+  function sLoad() { try { var a = JSON.parse(localStorage.getItem(SKEY) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function sStore(a) {
+    for (;;) {
+      try { localStorage.setItem(SKEY, JSON.stringify(a)); return true; }
+      catch (e) { if (a.length <= 1) return false; a = a.slice(1); }
+    }
+  }
+  function sPut() {
+    if (!curId || restoring) return;
+    var text = fullText || latest; if (!text) return;
+    var a = sLoad().filter(function (x) { return x.id !== curId; });
+    a.push({ id: curId, ts: Date.now(), text: text, counters: els.counters.hidden ? "" : els.counters.innerHTML, done: !els.saveRow.hidden, exp: els.expNo.value.trim() });
+    if (a.length > SAVED_MAX) a = a.slice(a.length - SAVED_MAX);
+    sStore(a); renderSaved();
+  }
+  function sSchedule() { clearTimeout(saveTimer); saveTimer = setTimeout(sPut, 1200); }
+  function fmtTs(ts) { var d = new Date(ts); function z(n) { return ("0" + n).slice(-2); } return z(d.getDate()) + "." + z(d.getMonth() + 1) + "." + d.getFullYear() + " " + z(d.getHours()) + ":" + z(d.getMinutes()); }
+  function clearView() {
+    fullText = ""; latest = ""; els.report.innerHTML = ""; els.counters.hidden = true; els.counters.innerHTML = ""; els.saveRow.hidden = true;
+    els.phase.textContent = ""; els.bar.style.width = "0%"; $("copyBox").hidden = true;
+  }
+  function removeSaved(id) {
+    var a = sLoad().filter(function (x) { return x.id !== id; }); sStore(a);
+    if (curId === id) { curId = null; clearView(); }
+    renderSaved();
+    if (!a.length && !fullText && els.stop.hidden) els.s3.hidden = true;
+  }
+  function openSaved(id) {
+    var e = sLoad().filter(function (x) { return x.id === id; })[0]; if (!e) return;
+    restoring = true; curId = id;
+    els.s3.hidden = false; fullText = e.text; latest = e.text; els.report.innerHTML = md(e.text);
+    if (e.counters) { els.counters.innerHTML = e.counters; els.counters.hidden = false; } else { els.counters.hidden = true; }
+    els.saveRow.hidden = false; els.bar.style.width = "100%";
+    els.phase.textContent = "Показана сохранённая экспертиза от " + fmtTs(e.ts) + (e.done ? "." : " (генерация не была завершена, показана полученная часть).");
+    restoring = false; renderSaved();
+  }
+  function armDelete(btn, id, label) {
+    var armed = false, t = null;
+    btn.addEventListener("click", function () {
+      if (!armed) { armed = true; btn.textContent = "Удалить? Нажмите ещё раз"; clearTimeout(t); t = setTimeout(function () { armed = false; btn.textContent = label; }, 4000); return; }
+      clearTimeout(t); removeSaved(id());
+    });
+  }
+  function renderSaved() {
+    var box = $("savedBox"), a = sLoad();
+    box.innerHTML = "";
+    if (!a.length) { box.hidden = true; return; }
+    box.hidden = false;
+    var h = document.createElement("div"); h.className = "label"; h.textContent = "Сохранённые экспертизы (хранятся в этом браузере, пока вы не нажмёте «Работа завершена»)";
+    box.appendChild(h);
+    a.slice().reverse().forEach(function (e) {
+      var row = document.createElement("div"); row.className = "docrow" + (e.id === curId ? " current" : "");
+      var lab = document.createElement("span"); lab.textContent = fmtTs(e.ts) + (e.exp ? " · № " + e.exp : "") + (e.done ? "" : " · не завершена") + (e.id === curId ? " · открыта" : "");
+      var acts = document.createElement("span"); acts.className = "actions";
+      var o = document.createElement("button"); o.type = "button"; o.className = "ghost small"; o.textContent = "Открыть";
+      o.addEventListener("click", function () { if (ctl) return; openSaved(e.id); });
+      var d = document.createElement("button"); d.type = "button"; d.className = "ghost small"; d.textContent = "Работа завершена";
+      armDelete(d, function () { return e.id; }, "Работа завершена");
+      acts.appendChild(o); acts.appendChild(d); row.appendChild(lab); row.appendChild(acts); box.appendChild(row);
+    });
+  }
+  armDelete($("finishWork"), function () { return curId; }, "Работа завершена");
+  document.addEventListener("visibilitychange", function () { if (document.hidden) { clearTimeout(saveTimer); sPut(); } });
+  window.addEventListener("pagehide", function () { clearTimeout(saveTimer); sPut(); });
+  (function restoreOnLoad() {
+    var a = sLoad();
+    if (!a.length) return;
+    els.s3.hidden = false; renderSaved(); openSaved(a[a.length - 1].id);
+  })();
 })();
 </script>
