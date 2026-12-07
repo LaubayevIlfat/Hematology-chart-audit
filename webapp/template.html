@@ -1425,8 +1425,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     els.saveStatus.textContent = "";
     try {
       var r = await downloads.save({ filename: filename, data: data });
-      els.saveStatus.textContent = r.status === "saved" ? "Сохранено." : "Передано.";
-    } catch (e) { els.saveStatus.textContent = (e && e.code === "declined") ? "Сохранение отменено." : "Не удалось сохранить."; }
+      els.saveStatus.textContent = r.status === "saved" ? "Файл «" + filename + "» сохранён приложением Claude (папка загрузок или окно сохранения)." : "Файл «" + filename + "» передан приложению Claude: сохраните его в открывшемся окне или в панели загрузок. Если файла нет, нажмите «Выделить отчёт (для вставки в Word)».";
+    } catch (e) { els.saveStatus.textContent = (e && e.code === "declined") ? "Сохранение отменено." : "Не удалось сохранить файл. Нажмите «Выделить отчёт (для вставки в Word)» или «Копировать текст» и вставьте в Word."; }
   }
   $("saveMd").addEventListener("click", function () { save(stamp() + ".md", fullText); });
   // ---------- DOCX export (JSZip + hand-written OOXML) ----------
@@ -1531,7 +1531,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       save(stamp() + ".doc", html); return;
     }
     try { var data = await buildDocx(fullText); save(stamp() + ".docx", data); }
-    catch (e) { els.saveStatus.textContent = "Не удалось собрать файл Word. Сохраните .md."; }
+    catch (e) { els.saveStatus.textContent = "Не удалось собрать файл Word. Сохраните .md или нажмите «Выделить отчёт (для вставки в Word)»."; }
   });
   // Копирование: 1) буфер обмена браузера; 2) скрытое поле и execCommand; 3) видимое поле с выделенным текстом (Ctrl+C).
   function legacyCopy(text) {
