@@ -123,6 +123,9 @@ fieldset.mode { border: 1px solid var(--line); border-radius: 6px; padding: 8px 
 .docs { display: flex; flex-direction: column; gap: 6px; }
 .docrow { display: flex; gap: 10px; align-items: center; justify-content: space-between; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: .88rem; }
 button.small { padding: 4px 10px; font-size: .82rem; }
+.copybox[hidden] { display: none; }
+.copybox { display: flex; flex-direction: column; gap: 8px; }
+.copybox textarea { min-height: 220px; }
 .foot { font-size: .8rem; color: var(--muted); max-width: 70ch; }
 
 /* ===== Яркое оформление: цвет шага, градиентные рамки, плавные переходы ===== */
@@ -339,7 +342,13 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       <button id="saveMd" class="ghost">Сохранить .md</button>
       <button id="saveDoc" class="ghost">Сохранить в Word (.docx)</button>
       <button id="copy" class="ghost">Копировать текст</button>
+      <button id="selectRep" class="ghost">Выделить отчёт (для вставки в Word)</button>
       <span class="status" id="saveStatus" aria-live="polite"></span>
+    </div>
+    <div class="copybox" id="copyBox" hidden>
+      <div class="label">Текст заключения для копирования</div>
+      <textarea id="copyText" readonly spellcheck="false" aria-label="Текст заключения для копирования"></textarea>
+      <div class="status" id="copyHint"></div>
     </div>
     <div class="report" id="report"></div>
   </section>
@@ -1516,9 +1525,33 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     try { var data = await buildDocx(fullText); save(stamp() + ".docx", data); }
     catch (e) { els.saveStatus.textContent = "Не удалось собрать файл Word. Сохраните .md."; }
   });
+  // Копирование: 1) буфер обмена браузера; 2) скрытое поле и execCommand; 3) видимое поле с выделенным текстом (Ctrl+C).
+  function legacyCopy(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.top = "0"; ta.style.left = "0"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+    var ok = false; try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta); return ok;
+  }
+  function showCopyBox(text, hint) {
+    var box = $("copyBox"), ta = $("copyText");
+    box.hidden = false; ta.value = text; $("copyHint").textContent = hint;
+    ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+  }
   $("copy").addEventListener("click", async function () {
-    try { await navigator.clipboard.writeText(fullText); els.saveStatus.textContent = "Скопировано."; }
-    catch (e) { var r = document.createRange(); r.selectNodeContents(els.report); var s = window.getSelection(); s.removeAllRanges(); s.addRange(r); els.saveStatus.textContent = "Текст выделен: нажмите копирование."; }
+    var text = fullText || els.report.innerText || "";
+    if (!text) { els.saveStatus.textContent = "Нечего копировать: экспертиза ещё не готова."; return; }
+    var ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { ok = false; }
+    if (!ok) ok = legacyCopy(text);
+    if (ok) { els.saveStatus.textContent = "Скопировано (" + text.length.toLocaleString("ru-RU") + " знаков)."; $("copyBox").hidden = true; }
+    else { els.saveStatus.textContent = "Браузер не разрешил копирование."; showCopyBox(text, "Текст выделен в поле ниже: нажмите Ctrl+C (на Mac ⌘C), затем вставьте в документ."); }
+  });
+  $("selectRep").addEventListener("click", function () {
+    var r = document.createRange(); r.selectNodeContents(els.report);
+    var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    var ok = false; try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    els.saveStatus.textContent = ok ? "Отчёт выделен и скопирован с форматированием: вставьте в Word." : "Отчёт выделен: нажмите Ctrl+C (на Mac ⌘C) и вставьте в Word.";
   });
 })();
 </script>
