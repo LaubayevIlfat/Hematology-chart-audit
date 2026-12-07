@@ -391,7 +391,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     return JSON.parse(txt).parts;
   }
   var PARTS = await loadParts();
-  var MAX_CHARS = 800000;
+  var MAX_CHARS = 800000, TOTAL_CHARS = 6000000;
   var SET_A = ["SKILL.md", "references/sections.md", "references/classification.md", "references/deidentification.md", "references/self-check.md", "references/normative-rk.md", "references/sources.md", "references/sop-expertise.md", "references/clinical-digests.md"];
   var SET_B = ["SKILL.md", "references/classification.md", "references/systemic-analysis.md", "references/report-structure.md", "references/self-check.md", "references/normative-rk.md", "references/sources.md", "references/sop-expertise.md", "references/clinical-digests.md", "template"];
   var enc = new TextEncoder();
@@ -715,17 +715,23 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
 
   function refresh() {
     var raw = els.text.value, len = raw.trim().length;
-    var over = len > MAX_CHARS;
+    var dd = splitDocs(raw), multi = dd.length >= 2 && currentMode() !== "joint";
+    var maxDoc = multi ? dd.reduce(function (a, d) { return Math.max(a, d.text.length); }, 0) : 0;
+    // В режимах «по отдельности» и «пакет» лимит относится к каждому документу, а не к сумме.
+    var over = multi ? (maxDoc > MAX_CHARS || len > TOTAL_CHARS) : len > MAX_CHARS;
     prepareRules(raw);
     els.textInfo.className = "status" + (over ? " err" : "");
     var mode = "";
-    if (len && !over) {
+    if (len && !over && multi) {
+      var bigDocs = dd.filter(function (d) { return bytes(d.text) > auditBudget(); }).length;
+      mode = " Режим «" + (currentMode() === "perdoc" ? "каждый документ отдельно" : "пакет историй") + "»: лимит запроса считается для каждого документа отдельно, а не по сумме (в одном запросе помещается примерно до " + Math.floor(auditBudget() / 2.05).toLocaleString("ru-RU") + " знаков русского текста)." + (bigDocs ? " Документов больше одного запроса: " + bigDocs + " (они будут разрезаны по смысловым границам)." : " Каждый документ помещается в запрос целиком.");
+    } else if (len && !over) {
       var b = bytes(raw.trim()), budget = auditBudget();
       var cap = Math.max(0, Math.floor(budget * (len / Math.max(1, b))));
       var nParts = Math.ceil(b / Math.max(1, budget * 0.85));
       mode = budget >= b ? " Текст помещается целиком (для этого текста в одном запросе помещается до " + cap.toLocaleString("ru-RU") + " знаков): разбор по полному тексту." : " Текст длиннее лимита одного запроса (для него помещается до " + cap.toLocaleString("ru-RU") + " знаков): страница разрежет его по смысловым границам (разделы, даты дневников) примерно на " + nParts + " частей с перекрытием, разберёт каждую полностью и составит единый свод (запросов: около " + (nParts + 2) + "). Сжатие пересказом — только если частей слишком много. Можно заранее убрать повторы кнопкой «Убрать лишнее».";
     }
-    els.textInfo.textContent = len ? (len.toLocaleString("ru-RU") + " знаков." + (over ? " Слишком длинный текст: оставьте не более " + MAX_CHARS.toLocaleString("ru-RU") + "." : mode) + (len && (RULES.loaded.length || RULES.dloaded.length) ? " Загружены правила и материалы по нозологиям: " + RULES.loaded.concat(RULES.dloaded).join("; ") + "." + (RULES.dskipped.length ? " Не поместились в запрос рядом с текстом истории и не загружены выжимки: " + RULES.dskipped.join("; ") + "." : "") : (len ? " Правила по нозологиям не найдены по ключевым словам: действуют общие правила." : ""))) : "";
+    els.textInfo.textContent = len ? (len.toLocaleString("ru-RU") + " знаков." + (over ? (multi ? " Слишком длинный документ: оставьте в каждом не более " + MAX_CHARS.toLocaleString("ru-RU") + " знаков." : " Слишком длинный текст: оставьте не более " + MAX_CHARS.toLocaleString("ru-RU") + ".") : mode) + (len && (RULES.loaded.length || RULES.dloaded.length) ? " Загружены правила и материалы по нозологиям: " + RULES.loaded.concat(RULES.dloaded).join("; ") + "." + (RULES.dskipped.length ? " Не поместились в запрос рядом с текстом истории и не загружены выжимки: " + RULES.dskipped.join("; ") + "." : "") : (len ? " Правила по нозологиям не найдены по ключевым словам: действуют общие правила." : ""))) : "";
     els.run.disabled = !(sample && len > 300 && !over && els.confirm.checked && !ctl);
     renderDocs();
   }
@@ -1066,8 +1072,10 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     });
     return units;
   }
-  function stageLimit(n) { return Math.max(2500, Math.min(10000, Math.floor((Math.floor(maxBytes * 0.97) - skillABytes() - 9000) / n / 2.2))); }
-  function unitsFit(n) { return Math.floor((Math.floor(maxBytes * 0.97) - skillABytes() - 9000) / n / 2.2) >= 2500; }
+  // Свод при нехватке места обходится без выжимок обзоров, поэтому их объём в расчёт числа этапов не входит.
+  function skillNoDigBytes() { return skillABytes() - (RULES.dig ? bytes(RULES.dig) + 80 : 0); }
+  function stageLimit(n) { return Math.max(2500, Math.min(10000, Math.floor((Math.floor(maxBytes * 0.97) - skillNoDigBytes() - 9000) / n / 2.2))); }
+  function unitsFit(n) { return Math.floor((Math.floor(maxBytes * 0.97) - skillNoDigBytes() - 9000) / n / 2.2) >= 2500; }
 
   function promptStage(u, k, n) {
     var what = u.part ? "часть " + u.part + " из " + u.parts + " документа " + u.docN + " (документ больше лимита одного запроса и разрезан по смысловым границам: разделы, даты дневников, записи листа назначений; период части по записям: " + u.period + ")" : "документ " + u.docN;
@@ -1083,8 +1091,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       "5. Вопросы к своду (что проверить в других фрагментах): всегда последним пунктом, в самом конце отчёта этапа.";
   }
 
-  function promptMerge(stages, n) {
-    return common(null, SET_A) + "\n\n=== ОТЧЁТЫ ПО ФРАГМЕНТАМ (документы и части документов; исходные тексты здесь не приводятся; цитаты бери из отчётов) ===\n" + stages.join("\n\n") + "\n=== КОНЕЦ ОТЧЁТОВ ===\n\n" +
+  function promptMerge(stages, n, noDig) {
+    return common(null, noDig ? SET_A.filter(function (x) { return x !== DIG; }) : SET_A) + "\n\n=== ОТЧЁТЫ ПО ФРАГМЕНТАМ (документы и части документов; исходные тексты здесь не приводятся; цитаты бери из отчётов) ===\n" + stages.join("\n\n") + "\n=== КОНЕЦ ОТЧЁТОВ ===\n\n" +
       "=== ЗАДАНИЕ (ЧАСТЬ 1 ИЗ 2): ЕДИНОЕ ЗАКЛЮЧЕНИЕ ПО " + n + " ФРАГМЕНТАМ ===\n" +
       "Фрагменты относятся к одной истории болезни одного пациента (части одного документа идут подряд и могли пересекаться на границе: одинаковые записи из перекрытия не дублируй). Сведи отчёты этапов в ОДИН единый отчёт по всем документам и всем фрагментам (отдельных отчётов по документам и фрагментам не выводи, ссылки на документы и дни остаются в тексте: «док. N, Д…»): единая сокращённая хронология (ключевые события и интервалы, без повторов); сверка документов между собой (диагнозы и коды, даты и время, дозы, масса, согласия, результаты в дневнике раньше даты получения) отдельной таблицей; ответы на вопросы этапов к своду; объединение повторных находок (одна ошибка из разных фрагментов — одна находка); окончательные классы по classification.md и колонка «Код ЕК ФСМС (ориентир)». Находку, которую нельзя подтвердить цитатой из отчётов, сними или понизь с пометкой.\n" +
       "Структура ответа (рабочие данные для итогового документа; заголовки ровно такие; пиши сжато, без повторов):\n# РАБОЧИЕ ДАННЫЕ АУДИТА (часть 1)\n" +
@@ -1104,7 +1112,18 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
         onText: function (o) { render(stages.join("\n\n") + "\n\n" + o.text); } });
       stages.push(r.text); render(stages.join("\n\n")); bar(4 + (k + 1) / n * 50);
     }
-    var mergeP = promptMerge(stages, n);
+    var mergeP = promptMerge(stages, n), mcap = Math.floor(maxBytes * 0.97) - 4000;
+    // Свод должен помещаться в запрос: сначала убираем выжимки обзоров, затем сжимаем отчёты этапов (начало и конец, где вопросы к своду).
+    if (bytes(mergeP) > mcap) mergeP = promptMerge(stages, n, true);
+    if (bytes(mergeP) > mcap) {
+      var over0 = bytes(mergeP) - mcap, tot = stages.reduce(function (a, t) { return a + bytes(t); }, 0), keep = Math.max(0.4, 1 - (over0 + 2000) / Math.max(1, tot));
+      var cut = stages.map(function (t) {
+        var L = Math.floor(t.length * keep); if (L >= t.length) return t;
+        var h = Math.floor(L * 0.7), tl = L - h;
+        return t.slice(0, h) + "\n[… часть отчёта этапа опущена из-за лимита запроса …]\n" + t.slice(t.length - tl);
+      });
+      mergeP = promptMerge(cut, n, true);
+    }
     if (bytes(mergeP) > Math.floor(maxBytes * 0.97)) throw { code: "too_big", message: "отчёты по фрагментам вместе не помещаются в запрос свода; исключите часть документов", text: stages.join("\n\n") };
     ph((prefix ? prefix + ": " : "") + "свод — единая хронология, сверка, находки.");
     var a = await sample(mergeP, { signal: ctl.signal, modelTier: "complex", cache: false, onText: function (o) { render(o.text); } });
@@ -1332,7 +1351,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   function errText(e) {
     var c = e && e.code;
     if (c === "not_granted") return "Доступ к Claude не разрешён. Разрешите запрос и запустите снова.";
-    if (c === "too_big") return "Текст слишком большой даже после сжатия: " + (e.message || "") + ".";
+    if (c === "too_big") return "Не удалось уместить в запрос: " + (e.message || "") + ".";
     if (c === "prompt_too_large") return "Запрос превысил лимит размера. Сократите текст или разделите историю на части.";
     if (c === "rate_limited") return "Слишком много запросов. Подождите минуту и повторите.";
     if (c === "cancelled") return "Остановлено.";
