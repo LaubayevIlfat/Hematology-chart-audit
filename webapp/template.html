@@ -1518,8 +1518,11 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     };
   }
   async function buildDocx(text) {
-    var meta = "Дата проверки: " + today() + (els.expNo.value.trim() ? "   Экспертиза № " + xe(els.expNo.value.trim()) : "") + (els.histNo.value.trim() ? "   История болезни № " + xe(els.histNo.value.trim()) : "");
-    var files = docxFiles(mdToDocxBody(text), "Экспертиза истории болезни по гематологии", meta);
+    var metaParts = [];
+    if (els.expNo.value.trim()) metaParts.push("Экспертиза № " + xe(els.expNo.value.trim()));
+    if (els.histNo.value.trim()) metaParts.push("История болезни № " + xe(els.histNo.value.trim()));
+    var meta = metaParts.join("   ");
+    var files = docxFiles(mdToDocxBody(text), "Внутренняя экспертиза качества", meta);
     var zip = new JSZip();
     Object.keys(files).forEach(function (k) { zip.file(k, files[k], { createFolders: false }); });
     return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
