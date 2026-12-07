@@ -439,7 +439,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       // Во втором запросе добавляется результат первой части (до ~45 КБ) и набор файлов B: оставляем под них запас.
       var baseB = SET_B.filter(function (n) { return n !== DIG; }).map(function (n) { return "=== ФАЙЛ НАВЫКА: " + n + " ===\n" + (n === CLS ? c.text : PARTS[n]); }).join("\n\n");
       need += 45000 + Math.max(0, bytes(baseB) - bytes(base));
-      var room = Math.floor(maxBytes * 0.97) - bytes(base) - 6500 - bytes(d.head) - 200;
+      var room = capB() - bytes(base) - 6500 - bytes(d.head) - 200;
       d.items.slice().sort(function (a, b) { return b.score - a.score || a.idx - b.idx; }).forEach(function (it) {
         if (room - it.bytes >= need) { chosen.push(it); room -= it.bytes; } else skippedD.push(it.title);
       });
@@ -460,7 +460,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       return "=== ФАЙЛ НАВЫКА: " + n + " ===\n" + (n === CLS ? RULES.text : n === DIG ? RULES.dig : PARTS[n]);
     }).join("\n\n");
   }
-  var maxBytes = 262144;
+  var maxBytes = 262144, BSCALE = 1;
+  function capB() { return Math.floor(maxBytes * 0.97 * BSCALE); }
   var $ = function (id) { return document.getElementById(id); };
   var els = { drop: $("drop"), file: $("file"), fileStatus: $("fileStatus"), text: $("text"), masked: $("masked"),
     textInfo: $("textInfo"), confirm: $("confirm"), run: $("run"), stop: $("stop"), runStatus: $("runStatus"),
@@ -861,7 +862,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   els.text.addEventListener("change", function () { applyMask(); refresh(); });
 
   // ---------- Size budget and digest ----------
-  function auditBudget() { return Math.floor(maxBytes * 0.97) - skillABytes() - 6500; }
+  function auditBudget() { return capB() - skillABytes() - 6500; }
 
   function chunkText(t, maxChars) {
     var paras = t.split(/\n/), chunks = [], cur = "";
@@ -1074,8 +1075,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   }
   // Свод при нехватке места обходится без выжимок обзоров, поэтому их объём в расчёт числа этапов не входит.
   function skillNoDigBytes() { return skillABytes() - (RULES.dig ? bytes(RULES.dig) + 80 : 0); }
-  function stageLimit(n) { return Math.max(2500, Math.min(10000, Math.floor((Math.floor(maxBytes * 0.97) - skillNoDigBytes() - 9000) / n / 2.2))); }
-  function unitsFit(n) { return Math.floor((Math.floor(maxBytes * 0.97) - skillNoDigBytes() - 9000) / n / 2.2) >= 2500; }
+  function stageLimit(n) { return Math.max(2500, Math.min(10000, Math.floor((capB() - skillNoDigBytes() - 9000) / n / 2.2))); }
+  function unitsFit(n) { return Math.floor((capB() - skillNoDigBytes() - 9000) / n / 2.2) >= 2500; }
 
   function promptStage(u, k, n) {
     var what = u.part ? "часть " + u.part + " из " + u.parts + " документа " + u.docN + " (документ больше лимита одного запроса и разрезан по смысловым границам: разделы, даты дневников, записи листа назначений; период части по записям: " + u.period + ")" : "документ " + u.docN;
@@ -1103,35 +1104,89 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   }
 
   // Разбор единиц (документов или частей) как этапов, свод и часть 2. Возвращает тексты для отчёта.
+  // Документы одного пациента работают как хранилище: каждый документ (или его часть) разбирается отдельным запросом, затем отчёты сводятся.
+  // Если запрос не принят из-за размера, страница сама уменьшает его: убирает выжимки, делит фрагмент пополам, сжимает отчёты этапов группами.
+  function isBig(e) { return !!(e && e.code === "prompt_too_large"); }
+  function withoutDig(fn) { var keep = RULES.dig; RULES.dig = ""; try { return fn(); } finally { RULES.dig = keep; } }
+  function shrinkStages(stages, keep) {
+    return stages.map(function (t) {
+      var L = Math.floor(t.length * keep); if (L >= t.length) return t;
+      var h = Math.floor(L * 0.7), tl = L - h;
+      return t.slice(0, h) + "\n[… часть отчёта этапа опущена из-за лимита запроса …]\n" + t.slice(t.length - tl);
+    });
+  }
+  async function consolidate(stages, ph, tight) {
+    var gcap = Math.floor(capB() * (tight ? 0.35 : 0.55)), groups = [], cur = [], sz = 0;
+    stages.forEach(function (t) { var b = bytes(t); if (cur.length && sz + b > gcap) { groups.push(cur); cur = []; sz = 0; } cur.push(t); sz += b; });
+    if (cur.length) groups.push(cur);
+    if (groups.length >= stages.length) return null;
+    var out = [];
+    for (var gi = 0; gi < groups.length; gi++) {
+      var g = groups[gi];
+      if (g.length === 1) { out.push(g[0]); continue; }
+      ph("Отчёты этапов не помещаются в один запрос: сжимаю группу " + (gi + 1) + " из " + groups.length + "…");
+      var chars = g.reduce(function (a, t) { return a + t.length; }, 0), lim = Math.max(2500, Math.floor(chars * 0.5));
+      var pr = "Ниже отчёты этапов разбора фрагментов ОДНОЙ истории болезни (хронология, таблицы фактов, находки с кодами ЕК ФСМС и классами, вопросы к своду). Объедини их в ОДИН отчёт той же структуры: хронология без повторов, таблица фактов, все находки (код ЕК ФСМС, класс словами, цитата с ссылкой на документ и день, эталон, влияние, уверенность), вопросы к своду в конце. Ничего не выдумывай и не теряй: находки, дозы, даты, время, значения и дословные цитаты сохрани; убери только повторы и второстепенное. Не более " + lim.toLocaleString("ru-RU") + " знаков.\n\n" + g.join("\n\n=== СЛЕДУЮЩИЙ ОТЧЁТ ===\n\n");
+      var r = await sample(pr, { signal: ctl.signal, modelTier: "complex", cache: false });
+      out.push(r.text);
+    }
+    return out;
+  }
+  async function runStage(u, k, n, stages, depth) {
+    var opts = { signal: ctl.signal, modelTier: "complex", cache: false, onText: function (o) { render(stages.join("\n\n") + "\n\n" + o.text); } };
+    try { return [(await sample(promptStage(u, k, n), opts)).text]; } catch (e) { if (!isBig(e)) throw e; }
+    if (RULES.dig) { try { return [(await sample(withoutDig(function () { return promptStage(u, k, n); }), opts)).text]; } catch (e2) { if (!isBig(e2)) throw e2; } }
+    if (depth >= 3 || bytes(u.text) < 30000) throw { code: "prompt_too_large", message: "фрагмент " + u.id + " не принят по размеру" };
+    var t = u.text, cut = t.lastIndexOf("\n", Math.floor(t.length / 2)); if (cut < 1) cut = Math.floor(t.length / 2);
+    var u1 = Object.assign({}, u, { text: t.slice(0, cut), id: u.id + " (первая половина)" });
+    var u2 = Object.assign({}, u, { text: "=== ПРОДОЛЖЕНИЕ ФРАГМЕНТА " + u.id + " (вторая половина; начало выше разобрано отдельным этапом) ===\n" + t.slice(cut), id: u.id + " (вторая половина)" });
+    var r1 = await runStage(u1, k, n, stages, depth + 1), r2 = await runStage(u2, k, n, stages.concat(r1), depth + 1);
+    return r1.concat(r2);
+  }
+  async function sampleA(obj, onText) {
+    var opts = { signal: ctl.signal, modelTier: "complex", cache: false, onText: onText };
+    try { return await sample(promptA(obj), opts); } catch (e) { if (!isBig(e) || !RULES.dig) throw e; }
+    return await sample(withoutDig(function () { return promptA(obj); }), opts);
+  }
+  function rescale(text, f) { BSCALE = Math.max(0.3, BSCALE * f); RULES = selectRules(text); skillABytesCache = null; }
+  async function sampleB(partA, onText) {
+    var opts = { signal: ctl.signal, modelTier: "complex", cache: false, onText: onText };
+    var builders = [function () { return promptB(partA); }, function () { return withoutDig(function () { return promptB0(partA); }); },
+      function () { return withoutDig(function () { return promptB0(shrinkStages([partA], 0.6)[0]); }); }];
+    for (var i = 0; i < builders.length; i++) {
+      try { return await sample(builders[i](), opts); } catch (e) { if (!isBig(e) || i === builders.length - 1) throw e; }
+    }
+  }
   async function auditUnits(units, prefix, ph, bar) {
-    var stages = [], n = units.length, partA = "", partB = "";
+    var stages = [], n = units.length, partA = "", partB = "", pre = prefix ? prefix + ": " : "";
     for (var k = 0; k < n; k++) {
       var u = units[k];
-      ph((prefix ? prefix + ": " : "") + "этап " + (k + 1) + " из " + n + " — " + u.id + ".");
-      var r = await sample(promptStage(u, k + 1, n), { signal: ctl.signal, modelTier: "complex", cache: false,
-        onText: function (o) { render(stages.join("\n\n") + "\n\n" + o.text); } });
-      stages.push(r.text); render(stages.join("\n\n")); bar(4 + (k + 1) / n * 50);
+      ph(pre + "этап " + (k + 1) + " из " + n + " — " + u.id + ".");
+      var rs = await runStage(u, k + 1, n, stages, 0);
+      rs.forEach(function (t) { stages.push(t); }); render(stages.join("\n\n")); bar(4 + (k + 1) / n * 50);
     }
-    var mergeP = promptMerge(stages, n), mcap = Math.floor(maxBytes * 0.97) - 4000;
-    // Свод должен помещаться в запрос: сначала убираем выжимки обзоров, затем сжимаем отчёты этапов (начало и конец, где вопросы к своду).
-    if (bytes(mergeP) > mcap) mergeP = promptMerge(stages, n, true);
-    if (bytes(mergeP) > mcap) {
-      var over0 = bytes(mergeP) - mcap, tot = stages.reduce(function (a, t) { return a + bytes(t); }, 0), keep = Math.max(0.4, 1 - (over0 + 2000) / Math.max(1, tot));
-      var cut = stages.map(function (t) {
-        var L = Math.floor(t.length * keep); if (L >= t.length) return t;
-        var h = Math.floor(L * 0.7), tl = L - h;
-        return t.slice(0, h) + "\n[… часть отчёта этапа опущена из-за лимита запроса …]\n" + t.slice(t.length - tl);
-      });
-      mergeP = promptMerge(cut, n, true);
+    var a = null, mcap = capB() - 4000;
+    for (var att = 0; att < 5 && !a; att++) {
+      var mergeP = promptMerge(stages, n, false);
+      if (bytes(mergeP) > mcap) mergeP = promptMerge(stages, n, true);
+      if (bytes(mergeP) > mcap) {
+        var cs = await consolidate(stages, ph, att > 1);
+        if (cs) { stages = cs; continue; }
+        stages = shrinkStages(stages, Math.max(0.4, 1 - (bytes(mergeP) - mcap + 2000) / Math.max(1, stages.reduce(function (x, t) { return x + bytes(t); }, 0)))); continue;
+      }
+      ph(pre + "свод — единая хронология, сверка, находки.");
+      try { a = await sample(mergeP, { signal: ctl.signal, modelTier: "complex", cache: false, onText: function (o) { render(o.text); } }); }
+      catch (e) {
+        if (!isBig(e)) throw e;
+        var c2 = await consolidate(stages, ph, true);
+        if (c2) stages = c2; else stages = shrinkStages(stages, 0.7);
+      }
     }
-    if (bytes(mergeP) > Math.floor(maxBytes * 0.97)) throw { code: "too_big", message: "отчёты по фрагментам вместе не помещаются в запрос свода; исключите часть документов", text: stages.join("\n\n") };
-    ph((prefix ? prefix + ": " : "") + "свод — единая хронология, сверка, находки.");
-    var a = await sample(mergeP, { signal: ctl.signal, modelTier: "complex", cache: false, onText: function (o) { render(o.text); } });
+    if (!a) throw { code: "too_big", message: "отчёты по фрагментам не удалось уместить в запрос свода; исключите часть документов", text: stages.join("\n\n") };
     partA = a.text; render(partA); showCounters(partA); bar(80);
-    ph((prefix ? prefix + ": " : "") + "свод — системные причины, рекомендации, проект заключения.");
-    var b = await sample(promptB(partA), { signal: ctl.signal, modelTier: "complex", cache: false, onText: function (o) { render(partA + "\n\n" + o.text); } });
+    ph(pre + "свод — системные причины, рекомендации, проект заключения.");
+    var b = await sampleB(partA, function (o) { render(partA + "\n\n" + o.text); });
     partB = b.text;
-    var split = units.filter(function (u) { return u.part; }).length;
     return { partA: partA, partB: partB, stages: stages, appendix: ""};
   }
 
@@ -1207,9 +1262,21 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
         }
         if (!a) {
           ph(label + ": часть 1 (находки).");
-          a = await withRetry(function () { return sample(promptA(obj), { signal: ctl.signal, modelTier: "complex", cache: false, onText: function (o) { render(done + "\n\n" + head + o.text); } }); }, ph, label + ", часть 1");
+          try {
+            a = await withRetry(function () { return sampleA(obj, function (o) { render(done + "\n\n" + head + o.text); }); }, ph, label + ", часть 1");
+          } catch (eb) {
+            if (!isBig(eb) || obj.digest) throw eb;
+            rescale(text, 0.6); ph(label + ": запрос не принят по размеру, документы разбираются по отдельности со сводом.");
+            var units2 = unitsFor(g.length === 1 ? [{ n: g[0].n, text: g[0].text }] : g);
+            if (!unitsFit(units2.length) || units2.some(function (u) { return u.tooBig; })) throw eb;
+            var res2 = await withRetry(function () { return auditUnits(units2, label, ph, function () {}); }, ph, label);
+            a = { text: res2.partA }; b = { text: res2.partB };
+            head += "> " + label + ": документы разобраны по отдельности со сводом (фрагментов: " + units2.length + ").\n\n";
+          }
+          if (!b) {
           ph(label + ": часть 2 (системность, заключение).");
-          b = await withRetry(function () { return sample(promptB(a.text), { signal: ctl.signal, modelTier: "complex", cache: false, onText: function (o) { render(done + "\n\n" + head + a.text + "\n\n" + o.text); } }); }, ph, label + ", часть 2");
+          b = await withRetry(function () { return sampleB(a.text, function (o) { render(done + "\n\n" + head + a.text + "\n\n" + o.text); }); }, ph, label + ", часть 2");
+          }
         }
         reports.push(head + compose(a.text, b.text));
         var cm = parseCounter(a.text);
@@ -1253,7 +1320,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   // Если запрос второй части не помещается в лимит, выжимки обзоров из него убираются (правила навыка остаются).
   function promptB(partA) {
     var p = promptB0(partA);
-    if (bytes(p) > Math.floor(maxBytes * 0.97) && RULES.dig) { var keep = RULES.dig; RULES.dig = ""; p = promptB0(partA); RULES.dig = keep; }
+    if (bytes(p) > capB() && RULES.dig) { var keep = RULES.dig; RULES.dig = ""; p = promptB0(partA); RULES.dig = keep; }
     return p;
   }
   function promptB0(partA) {
@@ -1362,6 +1429,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     if (!sample) return;
     curId = String(Date.now());
     var chart = els.text.value.trim();
+    BSCALE = 1; RULES = selectRules(chart); skillABytesCache = null;
     ctl = new AbortController();
     els.run.disabled = true; els.stop.hidden = false; els.s3.hidden = false;
     els.saveRow.hidden = true; els.counters.hidden = true; els.report.innerHTML = "";
@@ -1379,29 +1447,40 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     try {
       var chartObj = { text: chart, digest: false };
       prepareRules(chart);
-      if (bytes(chart) > auditBudget()) {
+      async function jointUnits() {
         var jd = docsRun.length ? docsRun : [{ n: 1, text: chart }];
         var ju = unitsFor(jd);
         if (unitsFit(ju.length) && !ju.some(function (u) { return u.tooBig; })) {
           var jr = await auditUnits(ju, "", function (t) { els.phase.textContent = t; }, function (v) { els.bar.style.width = v + "%"; });
-          var jn = "> Текст больше лимита одного запроса: разрезан по смысловым границам на " + ju.length + " фрагментов (с перекрытием и справкой из начала документа), каждый разобран полностью, результаты сведены в один единый отчёт.\n\n";
+          var jn = "> " + (docsRun.length >= 2 ? "Документы одного пациента разобраны как хранилище: каждый документ (или его часть, если он больше лимита запроса) разобран отдельным запросом, затем отчёты сведены в один единый отчёт" : "Текст больше лимита одного запроса: разрезан по смысловым границам") + " (фрагментов: " + ju.length + "; с перекрытием и справкой из начала документа).\n\n";
           fullText = jn + compose(jr.partA, jr.partB); render(fullText);
           showCounters(jr.partB); if (els.counters.hidden) showCounters(jr.partA);
           els.bar.style.width = "100%"; els.phase.textContent = "Готово: разобрано по фрагментам (" + ju.length + ") со сводом. Проверьте расчёты и классы: итог за экспертом."; els.saveRow.hidden = false;
-          return;
+          return true;
         }
+        return false;
+      }
+      if (bytes(chart) > auditBudget()) {
+        if (await jointUnits()) return;
         chartObj = await digestAll(chart, ctl.signal, function (t) { els.phase.textContent = t; }, function (v) { els.bar.style.width = v + "%"; });
         if (!chartObj.fits) { throw { code: "too_big", message: "текст не удалось сжать до лимита, разделите историю на части" }; }
         note = "> Исходный текст (" + chartObj.from.toLocaleString("ru-RU") + " знаков) был сжат до выжимки (" + chartObj.to.toLocaleString("ru-RU") + " знаков), потому что не помещался в один запрос. Дозы, время и значения сохранялись дословно, но отдельные детали могли быть опущены. Выводы об отсутствии записей и тонкие несоответствия проверьте по исходной истории.\n\n";
       }
       els.phase.textContent = "Часть 1 из 2: диагностика, хронология, находки. Это занимает несколько минут.";
-      var a = await sample(promptA(chartObj), { signal: ctl.signal, modelTier: "complex", cache: false,
-        onText: function (o) { partA = o.text; render(note + partA); els.bar.style.width = Math.min(45, 4 + partA.length / 400) + "%"; } });
+      var a;
+      try {
+        a = await sampleA(chartObj, function (o) { partA = o.text; render(note + partA); els.bar.style.width = Math.min(45, 4 + partA.length / 400) + "%"; });
+      } catch (e) {
+        if (!isBig(e) || chartObj.digest) throw e;
+        // Запрос не принят по размеру, хотя расчёт показывал запас: уменьшаем запас и разбираем документы по отдельности.
+        rescale(chart, 0.6); els.phase.textContent = "Запрос не принят по размеру: разбираю документы по отдельности со сводом…";
+        if (await jointUnits()) return;
+        throw e;
+      }
       partA = a.text; render(note + partA); els.bar.style.width = "50%";
       showCounters(partA);
       els.phase.textContent = "Часть 2 из 2: системные причины, рекомендации, проект заключения.";
-      var b = await sample(promptB(partA), { signal: ctl.signal, modelTier: "complex", cache: false,
-        onText: function (o) { partB = o.text; render(note + partA + "\n\n" + partB); els.bar.style.width = Math.min(97, 50 + partB.length / 350) + "%"; } });
+      var b = await sampleB(partA, function (o) { partB = o.text; render(note + partA + "\n\n" + partB); els.bar.style.width = Math.min(97, 50 + partB.length / 350) + "%"; });
       partB = b.text; fullText = note + compose(partA, partB); render(fullText);
       showCounters(partB); if (els.counters.hidden) showCounters(partA);
       els.bar.style.width = "100%";
