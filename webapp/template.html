@@ -297,10 +297,10 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   <section class="card" id="s1">
     <h2><span class="step">1</span> Файлы истории болезни</h2>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Выбрать файлы Word или PDF">
-      <b>Перетащите файлы Word (.docx), PDF или архив (.zip, .tar, .gz) сюда или нажмите, чтобы выбрать</b>
+      <b>Перетащите файлы Word (.docx), PDF или архив (.zip, .7z, .rar, .tar, .gz) сюда или нажмите, чтобы выбрать</b>
       <small>Можно выбрать сразу несколько файлов одного пациента (амбулаторная карта, стационар, выписки, анализы, протоколы) и добавлять ещё: страница объединит их в один текст и подготовит единую экспертизу. Документы разных пациентов не смешивайте. Word (.docx), PDF с текстовым слоем, .txt, .md; старый .doc сохраните как .docx. Сканы и фото пока не читаются: вставьте текст вручную ниже.</small>
     </div>
-    <input id="file" type="file" multiple accept=".docx,.pdf,.txt,.md,.zip,.tar,.tgz,.gz,.7z,.rar,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,text/plain" hidden>
+    <input id="file" type="file" multiple accept=".docx,.pdf,.txt,.md,.zip,.tar,.tgz,.gz,.7z,.rar,.bz2,.xz,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,text/plain" hidden>
     <div class="status" id="fileStatus" aria-live="polite" style="white-space:pre-line"></div>
   </section>
 
@@ -396,7 +396,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     <div class="report" id="nrReport"></div>
   </section>
 
-  <p class="foot">Правила: методология внутренней экспертизы качества (классы находок «Повлияло на исход», «Риск для пациента», «Оформление»; 11 разделов формы МИС и сопроводительная терапия; оценки 1–5; системные причины; проект заключения СППВЭ). Это внутренняя форма, не утверждённая МЗ РК. Фамилии, подписи и решение в заключение вносит человек.</p>
+  <p class="foot">Правила: методология внутренней экспертизы качества (классы находок «Повлияло на исход», «Риск для пациента», «Оформление»; 11 разделов формы МИС и сопроводительная терапия; оценки 1–5; системные причины; проект заключения СППВЭ). Это внутренняя форма, не утверждённая МЗ РК. Фамилии, подписи и решение в заключение вносит человек. Распаковка архивов .7z и .rar: 7-Zip (WebAssembly, лицензия GNU LGPL с ограничением unRAR), встроена в страницу; архивы читаются только в вашем браузере.</p>
 </div>
 
 <script>
@@ -418,6 +418,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script type="application/octet-stream" id="skill-data">__SKILL_JSON__</script>
+<script id="sz-glue">__SZ_JS__</script>
+<script type="application/octet-stream" id="sz-wasm">__SZ_WASM__</script>
 <script>
 (async function () {
   "use strict";
@@ -681,7 +683,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   function countDocs(t) { return (t.match(DOC_HEAD) || []).length; }
 
   // ---------- Архивы: zip, tar, tar.gz, gz ----------
-  var DOC_OK = /\.(docx|pdf|txt|md)$/i, ARC_OK = /\.(zip|tar|tgz|gz)$/i, ARC_NOT = /\.(7z|rar|bz2|xz|tbz2|txz|cab|iso|arj|z|lzh|zst)$/i, ARC_MAX_FILES = 80;
+  var DOC_OK = /\.(docx|pdf|txt|md)$/i, SZ_EXT = /\.(7z|rar|bz2|xz|tbz2|txz|cab|iso|arj|lzh)$/i, ARC_OK = /\.(zip|tar|tgz|gz|7z|rar|bz2|xz|tbz2|txz|cab|iso|arj|lzh)$/i, ARC_MAX_FILES = 80;
   function baseName(pth) { return String(pth).split(/[\\/]/).pop(); }
   function isJunk(pth) { var b = baseName(pth); return /(^|\/)__MACOSX\//.test(pth) || /^~\$/.test(b) || /^\./.test(b) || /^(thumbs\.db|desktop\.ini)$/i.test(b); }
   async function gunzipBytes(u8) { return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()); }
@@ -703,11 +705,53 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     }
     return out;
   }
+  // 7-Zip (WebAssembly, вшит в страницу): .7z, .rar, .bz2, .xz, .cab, .iso и др. Модуль разворачивается только при первом таком архиве.
+  var SZ_WASM = null;
+  function szHas(u8, a) { for (var i = 0; i < a.length; i++) if (u8[i] !== a[i]) return false; return true; }
+  function sniffName(path, u8) {
+    if (DOC_OK.test(path) || ARC_OK.test(path) || /\.[A-Za-z0-9]{1,5}$/.test(path)) return path; // известное расширение другого формата не меняем
+    if (szHas(u8, [0x25, 0x50, 0x44, 0x46])) return path + ".pdf";
+    if (szHas(u8, [0x50, 0x4B, 3, 4])) { var head = new TextDecoder("latin1").decode(u8.subarray(0, Math.min(u8.length, 6000))); return path + (/word\//.test(head) ? ".docx" : ".zip"); }
+    if (szHas(u8, [0x1F, 0x8B])) return path + ".gz";
+    if (szHas(u8, [0x37, 0x7A, 0xBC, 0xAF])) return path + ".7z";
+    if (szHas(u8, [0x52, 0x61, 0x72, 0x21])) return path + ".rar";
+    var n = Math.min(u8.length, 2000), bin = false; for (var i = 0; i < n; i++) { if (u8[i] === 0) { bin = true; break; } }
+    return bin ? path : path + ".txt";
+  }
+  async function szList(buf, ext) {
+    if (!SZ_WASM) {
+      if (typeof SevenZip === "undefined") throw new Error("sz-glue");
+      var raw = Uint8Array.from(atob(document.getElementById("sz-wasm").textContent.trim()), function (c) { return c.charCodeAt(0); });
+      SZ_WASM = await gunzipBytes(raw);
+    }
+    var log = [], m = await SevenZip({ wasmBinary: SZ_WASM, print: function (t) { log.push(t); }, printErr: function (t) { log.push(t); } });
+    var ip = "/in." + (ext || "bin"), st = m.FS.open(ip, "w+"); m.FS.write(st, buf, 0, buf.length); m.FS.close(st);
+    try { m.callMain(["x", "-y", "-bd", "-o/out", ip]); } catch (e) { /* код выхода разбираем по журналу и по файлам */ }
+    var res = [];
+    (function walk(d) {
+      var names; try { names = m.FS.readdir(d); } catch (e) { return; }
+      names.forEach(function (n) {
+        if (n === "." || n === "..") return;
+        var pth = d + "/" + n, sts = m.FS.stat(pth);
+        if (m.FS.isDir(sts.mode)) walk(pth); else { var data = m.FS.readFile(pth); res.push({ path: sniffName(pth.slice(5), data), data: data }); }
+      });
+    })("/out");
+    if (!res.length) { var msg = log.join(" "); throw new Error(/password|encrypted/i.test(msg) ? "password" : "szfail"); }
+    return res;
+  }
   async function listArchive(f) {
     var low = f.name.toLowerCase(), buf = new Uint8Array(await f.arrayBuffer());
+    if (SZ_EXT.test(low)) return await szList(buf, low.split(".").pop());
     if (/\.zip$/.test(low)) {
-      if (typeof JSZip === "undefined") throw new Error("jszip");
-      var zip = await JSZip.loadAsync(buf), res = [], names = Object.keys(zip.files);
+      var zip, res = [], names;
+      try {
+        if (typeof JSZip === "undefined") throw new Error("jszip");
+        zip = await JSZip.loadAsync(buf);
+      } catch (ez) {
+        if (/encrypt|password/i.test(String(ez && ez.message))) throw ez;
+        return await szList(buf, "zip"); // редкие способы сжатия zip читает 7-Zip
+      }
+      names = Object.keys(zip.files);
       for (var i = 0; i < names.length; i++) {
         var ent = zip.files[names[i]]; if (ent.dir) continue;
         if (isJunk(ent.name) || !(DOC_OK.test(ent.name) || ARC_OK.test(ent.name))) { res.push({ path: ent.name, data: null }); continue; }
@@ -725,7 +769,6 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     depth = depth || 0; var out = [];
     for (var k = 0; k < files.length; k++) {
       var f = files[k], label = "«" + cleanName(f.name) + "»";
-      if (ARC_NOT.test(f.name)) { ctx.err = true; ctx.notes.push(label + ": формат архива не распаковывается внутри страницы. Распакуйте его архиватором (7-Zip, WinRAR) или пересохраните как .zip и загрузите снова."); continue; }
       if (!ARC_OK.test(f.name)) { out.push(f); continue; }
       if (depth > 3) { ctx.err = true; ctx.notes.push(label + ": слишком глубокая вложенность архивов."); continue; }
       setStatus("Распаковываю архив " + label + "…");
@@ -733,7 +776,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       try { ents = await listArchive(f); }
       catch (e) {
         ctx.err = true;
-        ctx.notes.push(label + ": " + (/encrypt|password/i.test(String(e && e.message)) ? "архив защищён паролем, снимите пароль и загрузите снова." : "не удалось распаковать (архив повреждён или неподдерживаемого вида)."));
+        ctx.notes.push(label + ": " + (/encrypt|password/i.test(String(e && e.message)) ? "архив защищён паролем, снимите пароль и загрузите снова." : (/sz-glue/.test(String(e && e.message)) ? "модуль распаковки 7-Zip не загрузился: распакуйте архив архиватором или пересохраните как .zip." : "не удалось распаковать (архив повреждён или неподдерживаемого вида).")));
         continue;
       }
       var docs = [], nested = [], skippedExt = {}, skipped = 0;
@@ -741,6 +784,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
         if (!e.data || isJunk(e.path)) { if (!isJunk(e.path)) { skipped++; var x = (baseName(e.path).split(".").pop() || "").toLowerCase(); skippedExt[x] = 1; } return; }
         var b = baseName(e.path);
         if (ARC_OK.test(b)) nested.push({ path: e.path, data: e.data }); else if (DOC_OK.test(b)) docs.push({ path: e.path, data: e.data });
+        else { skipped++; skippedExt[(b.split(".").pop() || "?").toLowerCase()] = 1; }
       });
       var skipTxt = skipped ? "; пропущено файлов других форматов: " + skipped + " (" + Object.keys(skippedExt).map(function (x) { return "." + x; }).join(", ") + ")" : "";
       docs.sort(function (a, b) { return a.path.localeCompare(b.path, "ru", { numeric: true }); });

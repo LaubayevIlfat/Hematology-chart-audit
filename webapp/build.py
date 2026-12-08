@@ -27,7 +27,12 @@ parts["template"] = "ШАБЛОН ЗАКЛЮЧЕНИЯ СППВЭ (текст и
 
 data = base64.b64encode(gzip.compress(json.dumps({"parts": parts}, ensure_ascii=False).encode("utf8"), 9)).decode("ascii")  # распаковывается в браузере (DecompressionStream)
 tpl = open(os.path.join(ROOT, "webapp", "template.html"), encoding="utf8").read()
-assert "__SKILL_JSON__" in tpl
+assert "__SKILL_JSON__" in tpl and "__SZ_JS__" in tpl and "__SZ_WASM__" in tpl
+# 7-Zip WebAssembly (webapp/vendor, лицензия LGPL + ограничение unRAR): распаковка .7z, .rar и др. внутри страницы. Модуль wasm вшивается сжатым.
+vend = os.path.join(ROOT, "webapp", "vendor")
+sz_js = open(os.path.join(vend, "7zz.umd.js"), encoding="utf8").read()
+assert "</script" not in sz_js.lower()
+sz_wasm = base64.b64encode(gzip.compress(open(os.path.join(vend, "7zz.wasm"), "rb").read(), 9)).decode("ascii")
 out = os.path.join(ROOT, "webapp", "page.html")
-open(out, "w", encoding="utf8").write(tpl.replace("__SKILL_JSON__", data))
+open(out, "w", encoding="utf8").write(tpl.replace("__SKILL_JSON__", data).replace("__SZ_JS__", sz_js).replace("__SZ_WASM__", sz_wasm))
 print("written", out, os.path.getsize(out), "bytes")
