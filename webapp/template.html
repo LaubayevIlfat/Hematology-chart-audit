@@ -297,10 +297,10 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   <section class="card" id="s1">
     <h2><span class="step">1</span> Файлы истории болезни</h2>
     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Выбрать файлы Word или PDF">
-      <b>Перетащите файлы Word (.docx) или PDF сюда или нажмите, чтобы выбрать</b>
+      <b>Перетащите файлы Word (.docx), PDF или архив (.zip, .tar, .gz) сюда или нажмите, чтобы выбрать</b>
       <small>Можно выбрать сразу несколько файлов одного пациента (амбулаторная карта, стационар, выписки, анализы, протоколы) и добавлять ещё: страница объединит их в один текст и подготовит единую экспертизу. Документы разных пациентов не смешивайте. Word (.docx), PDF с текстовым слоем, .txt, .md; старый .doc сохраните как .docx. Сканы и фото пока не читаются: вставьте текст вручную ниже.</small>
     </div>
-    <input id="file" type="file" multiple accept=".docx,.pdf,.txt,.md,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,text/plain" hidden>
+    <input id="file" type="file" multiple accept=".docx,.pdf,.txt,.md,.zip,.tar,.tgz,.gz,.7z,.rar,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,text/plain" hidden>
     <div class="status" id="fileStatus" aria-live="polite" style="white-space:pre-line"></div>
   </section>
 
@@ -348,6 +348,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       <button id="copy" class="ghost">Копировать текст</button>
       <button id="selectRep" class="ghost">Выделить отчёт (для вставки в Word)</button>
       <button id="sysBtn" class="ghost">Анализ системных ошибок по экспертизам</button>
+      <button id="nrBtn" class="ghost">Справка по ошибкам медсестёр</button>
       <button id="finishWork" class="ghost">Работа завершена</button>
       <span class="status" id="saveStatus" aria-live="polite"></span>
     </div>
@@ -375,6 +376,24 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       <textarea id="sysCopyText" readonly spellcheck="false" aria-label="Текст анализа для копирования"></textarea>
     </div>
     <div class="report" id="sysReport"></div>
+  </section>
+
+  <section class="card" id="nrCard" hidden>
+    <h2><span class="step">5</span> Справка по ошибкам сестринской работы</h2>
+    <div class="status" id="nrInfo"></div>
+    <div class="progress"><div class="status" id="nrPhase" aria-live="polite"></div></div>
+    <div class="actions" id="nrRow" hidden>
+      <button id="nrMd" class="ghost">Сохранить .md</button>
+      <button id="nrDoc" class="ghost">Сохранить в Word (.docx)</button>
+      <button id="nrCopy" class="ghost">Копировать текст</button>
+      <button id="nrStop" class="ghost" hidden>Остановить</button>
+      <span class="status" id="nrStatus" aria-live="polite"></span>
+    </div>
+    <div class="copybox" id="nrCopyBox" hidden>
+      <div class="label">Текст справки для копирования</div>
+      <textarea id="nrCopyText" readonly spellcheck="false" aria-label="Текст справки для копирования"></textarea>
+    </div>
+    <div class="report" id="nrReport"></div>
   </section>
 
   <p class="foot">Правила: методология внутренней экспертизы качества (классы находок «Повлияло на исход», «Риск для пациента», «Оформление»; 11 разделов формы МИС и сопроводительная терапия; оценки 1–5; системные причины; проект заключения СППВЭ). Это внутренняя форма, не утверждённая МЗ РК. Фамилии, подписи и решение в заключение вносит человек.</p>
@@ -661,11 +680,91 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   function maxDocNo(t) { var mx = 0, m, re = /^=== ДОКУМЕНТ (\d+) ===$/gm; while ((m = re.exec(t)) !== null) mx = Math.max(mx, +m[1]); return mx; }
   function countDocs(t) { return (t.match(DOC_HEAD) || []).length; }
 
+  // ---------- Архивы: zip, tar, tar.gz, gz ----------
+  var DOC_OK = /\.(docx|pdf|txt|md)$/i, ARC_OK = /\.(zip|tar|tgz|gz)$/i, ARC_NOT = /\.(7z|rar|bz2|xz|tbz2|txz|cab|iso|arj|z|lzh|zst)$/i, ARC_MAX_FILES = 80;
+  function baseName(pth) { return String(pth).split(/[\\/]/).pop(); }
+  function isJunk(pth) { var b = baseName(pth); return /(^|\/)__MACOSX\//.test(pth) || /^~\$/.test(b) || /^\./.test(b) || /^(thumbs\.db|desktop\.ini)$/i.test(b); }
+  async function gunzipBytes(u8) { return new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer()); }
+  function parseTar(u8) {
+    var out = [], off = 0, dec = new TextDecoder("utf-8"), longName = "";
+    function str(a, b) { var e = a; while (e < b && u8[e] !== 0) e++; return dec.decode(u8.subarray(a, e)); }
+    while (off + 512 <= u8.length) {
+      var allZero = true; for (var z = 0; z < 512; z++) { if (u8[off + z] !== 0) { allZero = false; break; } }
+      if (allZero) break;
+      var name = str(off, off + 100), size = parseInt(str(off + 124, off + 136).trim() || "0", 8) || 0, type = String.fromCharCode(u8[off + 156] || 48), prefix = str(off + 345, off + 500);
+      var body = off + 512, next = body + Math.ceil(size / 512) * 512;
+      if (type === "L") { longName = str(body, body + size); }
+      else if (type === "x") { var m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(dec.decode(u8.subarray(body, body + size))); if (m) longName = m[1]; }
+      else if (type === "0" || type === "\0") {
+        var full = longName || (prefix ? prefix + "/" + name : name); longName = "";
+        out.push({ path: full, data: u8.subarray(body, body + size) });
+      } else { longName = ""; }
+      off = next;
+    }
+    return out;
+  }
+  async function listArchive(f) {
+    var low = f.name.toLowerCase(), buf = new Uint8Array(await f.arrayBuffer());
+    if (/\.zip$/.test(low)) {
+      if (typeof JSZip === "undefined") throw new Error("jszip");
+      var zip = await JSZip.loadAsync(buf), res = [], names = Object.keys(zip.files);
+      for (var i = 0; i < names.length; i++) {
+        var ent = zip.files[names[i]]; if (ent.dir) continue;
+        if (isJunk(ent.name) || !(DOC_OK.test(ent.name) || ARC_OK.test(ent.name))) { res.push({ path: ent.name, data: null }); continue; }
+        res.push({ path: ent.name, data: await ent.async("uint8array") });
+      }
+      return res;
+    }
+    if (/\.(tgz|tar\.gz)$/.test(low)) return parseTar(await gunzipBytes(buf));
+    if (/\.gz$/.test(low)) { var inner = f.name.replace(/\.gz$/i, ""), raw = await gunzipBytes(buf); return /\.tar$/i.test(inner) ? parseTar(raw) : [{ path: inner, data: raw }]; }
+    if (/\.tar$/.test(low)) return parseTar(buf);
+    return [];
+  }
+  // Раскрывает архивы (в том числе вложенные до 3 уровней): документы .docx, .pdf, .txt, .md уходят в обычную обработку. ctx: { notes, err }.
+  async function expandArchives(files, ctx, setStatus, depth) {
+    depth = depth || 0; var out = [];
+    for (var k = 0; k < files.length; k++) {
+      var f = files[k], label = "«" + cleanName(f.name) + "»";
+      if (ARC_NOT.test(f.name)) { ctx.err = true; ctx.notes.push(label + ": формат архива не распаковывается внутри страницы. Распакуйте его архиватором (7-Zip, WinRAR) или пересохраните как .zip и загрузите снова."); continue; }
+      if (!ARC_OK.test(f.name)) { out.push(f); continue; }
+      if (depth > 3) { ctx.err = true; ctx.notes.push(label + ": слишком глубокая вложенность архивов."); continue; }
+      setStatus("Распаковываю архив " + label + "…");
+      var ents;
+      try { ents = await listArchive(f); }
+      catch (e) {
+        ctx.err = true;
+        ctx.notes.push(label + ": " + (/encrypt|password/i.test(String(e && e.message)) ? "архив защищён паролем, снимите пароль и загрузите снова." : "не удалось распаковать (архив повреждён или неподдерживаемого вида)."));
+        continue;
+      }
+      var docs = [], nested = [], skippedExt = {}, skipped = 0;
+      ents.forEach(function (e) {
+        if (!e.data || isJunk(e.path)) { if (!isJunk(e.path)) { skipped++; var x = (baseName(e.path).split(".").pop() || "").toLowerCase(); skippedExt[x] = 1; } return; }
+        var b = baseName(e.path);
+        if (ARC_OK.test(b)) nested.push({ path: e.path, data: e.data }); else if (DOC_OK.test(b)) docs.push({ path: e.path, data: e.data });
+      });
+      var skipTxt = skipped ? "; пропущено файлов других форматов: " + skipped + " (" + Object.keys(skippedExt).map(function (x) { return "." + x; }).join(", ") + ")" : "";
+      docs.sort(function (a, b) { return a.path.localeCompare(b.path, "ru", { numeric: true }); });
+      var made = docs.map(function (d) { return new File([d.data], baseName(d.path)); });
+      var sub = [];
+      if (nested.length) {
+        sub = await expandArchives(nested.map(function (n) { return new File([n.data], baseName(n.path)); }), ctx, setStatus, depth + 1);
+      }
+      var all = made.concat(sub);
+      if (all.length > ARC_MAX_FILES) { ctx.err = true; ctx.notes.push(label + ": в архиве слишком много документов (" + all.length + "), взяты первые " + ARC_MAX_FILES + "."); all = all.slice(0, ARC_MAX_FILES); }
+      ctx.notes.push(label + ": архив распакован, документов для разбора: " + all.length + skipTxt + ".");
+      if (!all.length) ctx.err = true;
+      all.forEach(function (x) { out.push(x); });
+    }
+    return out;
+  }
+
   async function handleFiles(list) {
     var files = Array.prototype.slice.call(list || []);
     if (!files.length) return;
     els.fileStatus.className = "status";
-    var notes = [], blocks = [], anyErr = false;
+    var notes = [], blocks = [], anyErr = false, actx = { notes: notes, err: false };
+    files = await expandArchives(files, actx, function (t) { els.fileStatus.textContent = t; });
+    if (actx.err) anyErr = true;
     for (var k = 0; k < files.length; k++) {
       var f = files[k], label = "«" + cleanName(f.name) + "»";
       els.fileStatus.textContent = "Читаю файл " + (k + 1) + " из " + files.length + ": " + label + "…";
@@ -1017,6 +1116,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       "- Коды ЕК ФСМС (Единый классификатор дефектов, приказ ҚР ДСМ-321/2020; решение эксперта: проставлять обязательно у каждой находки и у ключевых дефектов проекта заключения). Не пиши «требует сверки» у кода: код выбирай по таблице; несколько кодов через запятую; «—» только для находок вне таблицы. Класс З1/З2/Н от кода не зависит.\n" + FSMS_CODES,
       "- Идентификаторы пациента и персонала не включай. Календарные даты в вывод не включай: переводи в Д0 (день поступления), Д+N. Допустимы только номер экспертизы, дата проверки, номер истории болезни.",
       "- Экспертиза ведётся по методологии (references/sop-expertise.md): правила по разделам формы МИС с кодами «раздел.номер» (9.1, 18.1, 20.3…), 11 разделов формы плюс «Сопроводительная терапия», оценки 1–5 / «не применимо» / «—», выводы (код 60 или 61), летальный случай. Название всегда пиши перед кодом: «Нет глобального диагноза (57)», «Не выполнен минимум обследования (18.1)». Класс находки в итоговом заключении пиши словами: «Повлияло на исход», «Риск для пациента», «Оформление»; находки нумеруй «Находка 1, 2…» по тяжести, самую тяжёлую помечай словом «Главная»; значки и звёздочки не используй. «Риск для пациента» ставь только при названном механизме вреда, который признал бы эксперт Центра; при сомнении выбирай «Оформление». Формальные поля МИС с финансовыми последствиями (например, «Исход») и ограничения классификатора МКБ-10 оценивай не выше «Оформление» с пояснением. Каждая находка ссылается на запись (документ, сутки, значение). Формулируй «не документировано», а не «не выполнено». Эталоны по иерархии: клинические рекомендации ТОО «Центр гематологии» (блоки базы с пометкой «рекомендации ТОО «Центр гематологии»»; ссылайся на них напрямую: «Рекомендации ТОО «Центр гематологии», 2024, раздел…, стр. N»; их выполнения можно требовать от врачей Центра), затем клинический протокол МЗ РК и международные рекомендации, когда рекомендации Центра вопрос не покрывают, затем НПА РК; выжимки UpToDate — только ориентир. Область методики — взрослые (18 лет и старше): при возрасте до 18 лет отметь одной строкой, что случай вне области методики и результат ориентировочный. Примечание к разделу — до 5 предложений по шаблону «Факт. Эталон. Как следовало.». Не перечисляй, какие материалы представлены или отсутствуют; единственное исключение: отсутствие обязательного блока данных (СОП, раздел «Принципы») фиксируй один раз по соответствующему разделу как «данных недостаточно» без оценки по этому разделу. Не пиши «не найдено», «не представлено» и «требует уточнения» вне этого случая. Какие материалы использованы, указано в шапке. Из отсутствия записи дефект выводи только там, где СОП или classification.md прямо это разрешают. Если время события не указано, интервал не считай. Каждый интервал и расчёт (рСКФ, NEWS2, Padua, CHA₂DS₂-VASc, дозы на кг и на сутки) пересчитай; формулу и исходные значения укажи и пометь «расчёт экспертизы».",
+      "- Сестринская работа. Находки по работе медицинских сестёр (рабочие замечания Мс.1–Мс.9 из sop-expertise.md) в таблицах находок помечай в колонке раздела как «Работа медсестер (Мс.N)». Сестринские записи оценивай только по тому, что есть в материалах; если их нет, пиши «данных недостаточно».",
       "- Сокращения. В тексте заключения и отчёта не допускай нестандартных, жаргонных и двусмысленных сокращений (например «б-ной», «д-з», «р-р», «лаб.», «тер.», «т.к.», «т.е.», «п/о», «ХТ» вместо химиотерапии, «ГК» вместо глюкокортикоидов, «АБ» вместо антибиотик, «КТ» без пояснения контекста, самодельные аббревиатуры). Пиши слова полностью. Допустимы только общепринятые сокращения: единицы измерения (г/дл, мг/кг, ×10⁹/л, мм рт. ст.), «в/в», «п/к», «ЭКГ», «МКБ-10», «ЕК ФСМС», «СППВЭ», «Находка N» и Д0/Д+N; прочие устоявшиеся клинические аббревиатуры (ОЛЛ, ОМЛ, ХМЛ, ММ, ХЛЛ, КМ, ТГСК, ЛДГ, СОЭ и подобные) при первом упоминании расшифруй полностью, дальше используй сокращение. Не используй эмодзи и разговорные обороты.",
       "- Отвечай по-русски, оформляй markdown: заголовки #, таблицы, списки. Буквенные коды З1, З2, Н и коды вида З1-01 не используй нигде (ни в рабочих данных, ни в заключении). Ошибка определяется кодом ЕК ФСМС (обязателен у каждой находки); находки нумеруй «Находка 1, 2…» по тяжести; класс пиши словами: «Повлияло на исход», «Риск для пациента», «Оформление».",
       (chart !== null && /^=== ДОКУМЕНТ \d+ ===$/m.test(chart.text)) ? "- Текст состоит из нескольких документов ОДНОГО пациента (например, амбулаторная карта, стационар, выписки, лабораторные и инструментальные протоколы), разделённых строками «=== ДОКУМЕНТ N ===». Это один случай и одна экспертиза: собери единую хронологию по всем документам, сопоставь данные между ними, расхождения между документами (даты, дозы, диагнозы, коды, масса) оформляй как находки по общим правилам, находки не группируй по документам и не дублируй одну и ту же ошибку из разных документов. В шапке перечисли состав материалов (какие документы представлены, каких не хватает); в находках ссылайся на документ как «док. N» и день Д…, N — только номер из разделителя." : "",
@@ -1354,6 +1454,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       "Таблица «Показатель · Значение»: оценка тактики (☒ у одного из «оптимальна / приемлема / субоптимальна / не соответствует», остальные ☐); обоснование (2–4 предложения со ссылкой на эталон); счётчик находок («Повлияло на исход: N · Риск для пациента: N · Оформление: N», числа как в первой части); ИКС (индекс качества случая): точно метка ⟦ИКС⟧ (число и категорию подставит программа, сам не считай); Выводы (24): ☒ код 60 / ☐ код 61 — ровно один пункт (60 при хотя бы одном дефекте высокой значимости в диагностике или лечении); сделано правильно (1–3 пункта); «Обратить внимание» (поле МИС): короткая формулировка до 100 знаков, например «Медицинская помощь соответствует клиническим протоколам и стандартам» или «В плане не указана следующая явка». Если оценка тактики ниже «оптимальна», под таблицей таблица альтернативных методик: Вариант · Суть · За в этом случае · Против в этом случае · Уровень доказательности · Доступность в РК (строки: применённый и 1–2 альтернативы); при «оптимальна» таблицу не пиши.\n" +
       "## 4. Выявленные дефекты\n" +
       "Реестр находок одной таблицей по убыванию тяжести (отдельной колонкой «Системная ошибка» указывай номер системной ошибки из раздела 5, например «Системная ошибка 2», если находка вызвана системной причиной, иначе «—»): «№ (Находка 1, самая тяжёлая — «Главная») · Код ЕК ФСМС · Название правила (код) и код дефекта МИС · Раздел формы (номер) · Что выявлено (сутки, документ, значение) · Эталон (источник, пункт, статус) · Как следовало · Класс словами и влияние на исход · Уверенность». Ошибка определяется кодом ЕК ФСМС (вторая колонка, обязателен у каждой строки). Не более 5 ключевых находок описывай подробно (запись и сутки, эталон, как следовало), остальные «Риск для пациента» — одной строкой (до 20 слов); находки класса «Оформление» сведи в одну-три строки по темам. Затем подраздел «### Оценки по разделам формы «Экспертиза»»: таблица «Раздел формы · Коды дефектов МИС · Оценка · Примечание» из первой части без изменений по смыслу, в строках: Анамнез (9), Клинический диагноз (16), Глобальный диагноз (17), Диагностика (18), Консультации специалистов (19), Лечебные мероприятия (20), Осложнения после процедур (21), Дневниковые записи (22), Рекомендации (23), Выводы (24), Работа медсестер, Сопроводительная терапия (вне формы МИС). Оценка: число 1–5 со словом (5 без дефектов, 4 мелкие, 3 средние, 2 значимые, 1 грубые), либо «не применимо», либо «—» (данных недостаточно); примечание не более 5 предложений («Факт. Эталон. Как следовало.»), у оценок ниже 5 обязательно.\n" +
+      "### Ошибки сестринской работы\n" +
+      "Сразу после реестра находок (внутри раздела 4): таблица «Находка (номер) · Код Мс (Мс.1–Мс.9) и название · Что выявлено (сутки, документ) · Вероятная причина». Если сестринских записей в материалах нет — одна строка «Данных о сестринской работе недостаточно», если ошибок нет — «Ошибок сестринской работы не выявлено».\n" +
       "## 5. Системные ошибки (до 5 строк)\n" +
       "Отдельная таблица системных ошибок (не ошибок отдельного врача): № (Системная ошибка 1, 2…) · Системная ошибка (суть одной фразой) · Связанные находки (Находка N) · С чем связана — ровно одна категория из списка: «техническое обеспечение (оборудование, лаборатория, МИС)», «лекарственное и расходное обеспечение», «внедрение новых практик или методик (протоколы, алгоритмы)», «организация процесса и маршрутизация», «обучение и кадры», «документооборот и оформление», «нормативная база», «другое» · Звено, где можно было прервать · Повторяемость (единичная / признаки системности) · Уровень (врач / отделение / организация / ресурсы) · Рекомендация по устранению. Описания находок не повторяй. Если системных ошибок нет, напиши одну строку «Системных ошибок не выявлено».\n" +
       "## 6. Летальный исход\n" +
@@ -1683,7 +1785,6 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     els.saveStatus.textContent = ok ? "Отчёт выделен и скопирован с форматированием: вставьте в Word." : "Отчёт выделен: нажмите Ctrl+C (на Mac ⌘C) и вставьте в Word.";
   });
   // ---------- Анализ системных ошибок по проведённым экспертизам ----------
-  var SYS_TEXT = "", sysCtl = null;
   function sysSections(text) {
     // Берём разделы «Системные ошибки / причины» из каждого заключения (в пакете их несколько).
     var out = [], re = /^#{2,3}\s*(?:\d+[.\s]*)?Системн[^\n]*\n/gim, m;
@@ -1712,54 +1813,86 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       "## 4. Рекомендации по адресатам\nТаблица: Адресат (руководство организации; заведующий отделением; служба информатизации и МИС; закупки и аптека; обучение) · Действие (конкретное) · Срок контроля.\n" +
       "## 5. Ограничения\n2–3 предложения: анализ основан на " + n + " экспертизах, повторяемость на малой выборке ориентировочна.\n";
   }
-  async function runSysAnalysis() {
-    if (!sample) return;
-    var items = sysCollect(), blocks = [], used = 0, skipped = 0;
-    items.forEach(function (e, k) {
-      var sec = sysSections(e.text);
-      if (!sec.length) { skipped++; return; }
-      used++;
-      blocks.push("--- Экспертиза " + used + " (" + fmtTs(e.ts) + ") ---\n" + sec.join("\n\n"));
-    });
-    var card = $("sysCard"); card.hidden = false;
-    $("sysRow").hidden = true; $("sysReport").innerHTML = ""; $("sysCopyBox").hidden = true; $("sysStatus").textContent = ""; $("sysPhase").className = "status";
-    if (!used) {
-      $("sysInfo").textContent = "";
-      $("sysPhase").textContent = items.length ? "В сохранённых экспертизах нет раздела системных ошибок: он добавляется в заключения, подготовленные этой версией программы." : "Нет проведённых экспертиз: проведите хотя бы одну.";
-      $("sysPhase").className = "status err"; card.scrollIntoView({ behavior: "smooth", block: "start" }); return;
+  // Нестандартные разделы выбираются из заключений; сестринские замечания: рабочие коды Мс.1–Мс.9 и слова про медсестёр.
+  function nurseParts(text) {
+    var out = [], re = /^#{2,4}\s*Ошибки сестринск[^\n]*\n/gim, m;
+    while ((m = re.exec(text)) !== null) {
+      var rest = text.slice(m.index + m[0].length), end = rest.search(/^#{1,4}\s/m);
+      out.push((end >= 0 ? rest.slice(0, end) : rest).trim());
     }
-    var joined = blocks.join("\n\n");
-    while (bytes(joined) > Math.floor(capB() * 0.7) && blocks.length > 1) { blocks.shift(); joined = blocks.join("\n\n"); }
-    $("sysInfo").textContent = "В анализ вошло экспертиз: " + blocks.length + (skipped ? "; без раздела системных ошибок пропущено: " + skipped : "") + ". Анализ строится только по разделам системных ошибок заключений.";
-    $("sysPhase").textContent = "Готовлю анализ…"; $("sysStop").hidden = false; $("sysBtn").disabled = true;
-    card.scrollIntoView({ behavior: "smooth", block: "start" });
-    sysCtl = new AbortController();
-    try {
-      var r = await sample(promptSys(blocks, blocks.length, skipped), { signal: sysCtl.signal, modelTier: "complex", cache: false,
-        onText: function (o) { $("sysReport").innerHTML = md(cleanAbbr(o.text)); } });
-      SYS_TEXT = cleanAbbr(r.text);
-      $("sysReport").innerHTML = md(SYS_TEXT);
-      $("sysPhase").textContent = r.truncated ? "Готово, но ответ обрезан: часть текста может отсутствовать." : "Готово. Проект анализа: итоговые выводы выносит эксперт.";
-      $("sysRow").hidden = false;
-    } catch (e) {
-      $("sysPhase").textContent = errText(e); $("sysPhase").className = "status err";
-    } finally { sysCtl = null; $("sysStop").hidden = true; $("sysBtn").disabled = false; }
+    var rows = [], seen = {};
+    text.split("\n").forEach(function (l) {
+      if (!/Мс\.\d|медсестр|медицинск\w+ сестр|сестринск|средн\w+ медицинск\w+ персонал/i.test(l)) return;
+      if (/^#{1,4}\s/.test(l) || l.length > 900) return;
+      var t = l.trim(); if (!t || seen[t]) return; seen[t] = 1; rows.push(t);
+    });
+    return out.join("\n\n") + (rows.length ? (out.length ? "\n\n" : "") + "Строки заключения о работе медсестёр:\n" + rows.join("\n") : "");
   }
-  $("sysBtn").addEventListener("click", runSysAnalysis);
-  $("sysStop").addEventListener("click", function () { if (sysCtl) sysCtl.abort(); });
-  $("sysMd").addEventListener("click", function () { if (SYS_TEXT) save("analiz-sistemnyh-oshibok-" + today().replace(/\./g, "-") + ".md", SYS_TEXT, $("sysStatus")); });
-  $("sysDoc").addEventListener("click", async function () {
-    if (!SYS_TEXT) return;
-    try { var d = await buildDocx(SYS_TEXT); save("analiz-sistemnyh-oshibok-" + today().replace(/\./g, "-") + ".docx", d, $("sysStatus")); }
-    catch (e) { $("sysStatus").textContent = "Не удалось собрать файл Word. Нажмите «Копировать текст»."; }
-  });
-  $("sysCopy").addEventListener("click", async function () {
-    if (!SYS_TEXT) return;
-    var ok = false; try { await navigator.clipboard.writeText(SYS_TEXT); ok = true; } catch (e) { ok = false; }
-    if (!ok) ok = legacyCopy(SYS_TEXT);
-    if (ok) { $("sysStatus").textContent = "Скопировано (" + SYS_TEXT.length.toLocaleString("ru-RU") + " знаков)."; $("sysCopyBox").hidden = true; }
-    else { $("sysCopyBox").hidden = false; var t = $("sysCopyText"); t.value = SYS_TEXT; t.focus(); t.select(); $("sysStatus").textContent = "Текст выделен: нажмите Ctrl+C."; }
-  });
+  function promptNurse(blocks, n, skipped) {
+    return "Ты помогаешь старшей медицинской сестре и руководителю службы качества медицинской помощи (гематология, Казахстан). Ниже выдержки о работе медицинских сестёр из заключений внутренних экспертиз качества (" + n + " заключений). Подготовь сводную аналитическую справку об ошибках сестринской работы и путях их устранения.\n\n" +
+      "ПРАВИЛА. Опирайся только на приведённый текст, ничего не выдумывай. Идентификаторы пациентов и сотрудников не упоминай; экспертизы называй «экспертиза 1», «экспертиза 2» и т. д. Не обвиняй конкретных сотрудников: речь о процессах. Классы находок пиши словами («Повлияло на исход», «Риск для пациента», «Оформление»); коды З1, З2, Н не используй. Аббревиатуры без расшифровки не допускай, кроме общепринятых медицинских; пиши слова полностью. Итоговые выводы выносит врач-эксперт, справка — проект.\n\n" +
+      "Рабочие категории замечаний (методология): Мс.1 назначения выполнены без отметки времени и исполнителя или не выполнены без объяснения; Мс.2 витальные показатели не по графику или не при показаниях; Мс.3 не ведётся учёт баланса жидкости при показаниях; Мс.4 препарат введён позже назначенного времени без обоснования (химиотерапия, антибиотики); Мс.5 трансфузия оформлена не полностью; Мс.6 об ухудшении врач не извещён или извещён с задержкой; Мс.7 нет отметок об уходе за центральным катетером; Мс.8 сестринские записи расходятся с дневниками и листом назначений; Мс.9 пациент не обучен или не информирован.\n\n" +
+      "=== ВЫДЕРЖКИ ИЗ ЗАКЛЮЧЕНИЙ ===\n" + blocks.join("\n\n") + "\n=== КОНЕЦ ===\n\n" +
+      "=== ЗАДАНИЕ ===\nСтруктура ответа:\n# АНАЛИТИЧЕСКАЯ СПРАВКА ПО ОШИБКАМ СЕСТРИНСКОЙ РАБОТЫ\n" +
+      "Одна строка: число экспертиз в справке (" + n + ")" + (skipped ? ", без сведений о сестринской работе: " + skipped : "") + "; «Проект ИИ; итоговые выводы выносит врач-эксперт».\n" +
+      "## 1. Резюме\n5–8 строк: какие ошибки встречаются чаще всего, что из них влияет на безопасность пациента, что решать в первую очередь.\n" +
+      "## 2. Ошибки сестринской работы\nТаблица по убыванию частоты: Категория (Мс.N с названием) · Что выявлено (кратко, без идентификаторов) · В скольких экспертизах · Влияние на пациента · Вероятная причина (нагрузка и укомплектованность; нет электронного листа назначений или напоминаний в МИС; недостаточные знания или навык; нет контроля старшей медсестрой; сбой передачи информации врачу; неясные стандартные операционные процедуры; другое — только если следует из текста) · Возможный путь устранения (конкретное действие) · Приоритет (высокий / средний / низкий).\n" +
+      "## 3. Общие причины\nКороткие абзацы: что стоит за ошибками (процессы, обеспечение, обучение, контроль), только по приведённым данным.\n" +
+      "## 4. Пути устранения\nТаблица: Направление (обучение и наставничество; чек-листы и стандартные операционные процедуры; МИС и техническое обеспечение; организация работы и нагрузка; контроль и обратная связь) · Что сделать (конкретно) · Ответственный (старшая медицинская сестра; заведующий отделением; служба информатизации; руководство организации) · Показатель для контроля.\n" +
+      "## 5. Ограничения\n2–3 предложения: выборка из " + n + " экспертиз, частоты ориентировочны; если сестринских записей в материалах не было, «данных недостаточно».\n";
+  }
+  function analytics(cfg) {
+    var P = cfg.p, TXT = "", actl = null, id = function (x) { return $(P + x); };
+    async function run() {
+      if (!sample) return;
+      var items = sysCollect(), blocks = [], used = 0, skipped = 0;
+      items.forEach(function (e) {
+        var sec = cfg.extract(e.text);
+        if (!sec || !sec.length) { skipped++; return; }
+        used++; blocks.push("--- Экспертиза " + used + " (" + fmtTs(e.ts) + ") ---\n" + (Array.isArray(sec) ? sec.join("\n\n") : sec));
+      });
+      var card = id("Card"); card.hidden = false;
+      id("Row").hidden = true; id("Report").innerHTML = ""; id("CopyBox").hidden = true; id("Status").textContent = ""; id("Phase").className = "status";
+      if (!used) {
+        id("Info").textContent = "";
+        id("Phase").textContent = items.length ? cfg.noData : "Нет проведённых экспертиз: проведите хотя бы одну.";
+        id("Phase").className = "status err"; card.scrollIntoView({ behavior: "smooth", block: "start" }); return;
+      }
+      var joined = blocks.join("\n\n");
+      while (bytes(joined) > Math.floor(capB() * 0.7) && blocks.length > 1) { blocks.shift(); joined = blocks.join("\n\n"); }
+      id("Info").textContent = "В справку вошло экспертиз: " + blocks.length + (skipped ? "; без нужного раздела пропущено: " + skipped : "") + ". " + cfg.note;
+      id("Phase").textContent = "Готовлю…"; id("Stop").hidden = false; id("Btn").disabled = true;
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+      actl = new AbortController();
+      try {
+        var r = await sample(cfg.prompt(blocks, blocks.length, skipped), { signal: actl.signal, modelTier: "complex", cache: false,
+          onText: function (o) { id("Report").innerHTML = md(cleanAbbr(o.text)); } });
+        TXT = cleanAbbr(r.text); id("Report").innerHTML = md(TXT);
+        id("Phase").textContent = r.truncated ? "Готово, но ответ обрезан: часть текста может отсутствовать." : "Готово. Проект: итоговые выводы выносит эксперт.";
+        id("Row").hidden = false;
+      } catch (e) { id("Phase").textContent = errText(e); id("Phase").className = "status err"; }
+      finally { actl = null; id("Stop").hidden = true; id("Btn").disabled = false; }
+    }
+    var fn = function (ext) { return cfg.file + "-" + today().replace(/\./g, "-") + "." + ext; };
+    id("Btn").addEventListener("click", run);
+    id("Stop").addEventListener("click", function () { if (actl) actl.abort(); });
+    id("Md").addEventListener("click", function () { if (TXT) save(fn("md"), TXT, id("Status")); });
+    id("Doc").addEventListener("click", async function () {
+      if (!TXT) return;
+      try { var d = await buildDocx(TXT); save(fn("docx"), d, id("Status")); } catch (e) { id("Status").textContent = "Не удалось собрать файл Word. Нажмите «Копировать текст»."; }
+    });
+    id("Copy").addEventListener("click", async function () {
+      if (!TXT) return;
+      var ok = false; try { await navigator.clipboard.writeText(TXT); ok = true; } catch (e) { ok = false; }
+      if (!ok) ok = legacyCopy(TXT);
+      if (ok) { id("Status").textContent = "Скопировано (" + TXT.length.toLocaleString("ru-RU") + " знаков)."; id("CopyBox").hidden = true; }
+      else { id("CopyBox").hidden = false; var t = id("CopyText"); t.value = TXT; t.focus(); t.select(); id("Status").textContent = "Текст выделен: нажмите Ctrl+C."; }
+    });
+  }
+  analytics({ p: "sys", extract: sysSections, prompt: promptSys, file: "analiz-sistemnyh-oshibok", note: "Анализ строится только по разделам системных ошибок заключений.",
+    noData: "В сохранённых экспертизах нет раздела системных ошибок: он добавляется в заключения, подготовленные этой версией программы." });
+  analytics({ p: "nr", extract: nurseParts, prompt: promptNurse, file: "spravka-oshibki-medsester", note: "Справка строится по строкам заключений о работе медсестёр (рабочие коды Мс.1–Мс.9).",
+    noData: "В сохранённых экспертизах нет сведений о работе медсестёр: подраздел «Ошибки сестринской работы» добавляется в заключения, подготовленные этой версией программы." });
   // ---------- Сохранение экспертиз в браузере до нажатия «Работа завершена» ----------
   // Хранится только готовый (обезличенный) текст экспертизы; исходный текст истории не сохраняется.
   function sLoad() { try { var a = JSON.parse(localStorage.getItem(SKEY) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
