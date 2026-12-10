@@ -526,6 +526,12 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   // ---------- Capabilities ----------
   (async function () {
     try { sample = await window.claude.use("sample"); } catch (e) { sample = null; }
+    if (sample) { // фиксируем уровень и идентификатор модели, которые сообщила платформа
+      var rawSample = sample, wrapped = async function (inp, o) { var r = await rawSample(inp, o); try { noteModel(r); } catch (e) {} return r; };
+      Object.keys(rawSample).forEach(function (k) { try { wrapped[k] = rawSample[k]; } catch (e) {} });
+      if (typeof rawSample.limits === "function") wrapped.limits = rawSample.limits.bind(rawSample);
+      sample = wrapped;
+    }
     try { downloads = await window.claude.use("downloads"); } catch (e) { downloads = null; }
     if (!sample) {
       els.runStatus.textContent = "Запуск экспертизы доступен только при открытии страницы в Claude.";
@@ -1126,6 +1132,20 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     return "**" + v + " из 100**, категория: " + IKS_CAT[idx] + note + ". Расчёт программы по оценкам разделов; веса и пороги предложены и требуют калибровки";
   }
   // Контроль перед выдачей: пометки «из памяти модели» и «требует сверки» убираются, найденные календарные даты выносятся в предупреждение.
+  // Модель ИИ: платформа сообщает уровень (modelTierApplied) и, если известен, идентификатор (modelApplied). Собирается за время одной экспертизы.
+  var RUN_MODELS = {}, TIER_RU = { complex: "complex (наиболее мощная модель)", "default": "default (стандартная модель)", quick: "quick (быстрая модель)" };
+  function noteModel(r) {
+    if (!r) return;
+    var t = r.modelTierApplied || "", m = r.modelApplied || "";
+    RUN_MODELS[(t || "не сообщён") + "|" + m] = { tier: t, model: m };
+  }
+  function modelLine() {
+    var ks = Object.keys(RUN_MODELS);
+    if (!ks.length) return "Модель ИИ: уровень не сообщён платформой";
+    var tiers = [], ids = [];
+    ks.forEach(function (k) { var v = RUN_MODELS[k]; var t = v.tier ? (TIER_RU[v.tier] || v.tier) : "не сообщён"; if (tiers.indexOf(t) < 0) tiers.push(t); if (v.model && ids.indexOf(v.model) < 0) ids.push(v.model); });
+    return "Модель ИИ: уровень " + tiers.join(", ") + "; идентификатор модели: " + (ids.length ? ids.join(", ") : "платформой не сообщён");
+  }
   // Критические замечания (показания для экспертизы человеком): К1–К3 программа определяет сама, К4 и К5 берёт из ответа модели.
   var HR_NAMES = ["Летальный исход (кроме смерти паллиативного пациента) или угроза жизни в текущем случае", "Есть находка класса «Повлияло на исход»", "Оценка тактики лечения «не соответствует»",
     "Критическая ошибка безопасности высокого риска (доза, путь введения или препарат; трансфузия; задержка неотложной помощи; нераспознанное жизнеугрожающее осложнение)",
@@ -1167,6 +1187,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     if (doc.indexOf("⟦ИКС⟧") >= 0) doc = doc.split("⟦ИКС⟧").join(computeIks(doc, a));
     doc = doc.replace(/\s*\((?:[^()]*?)(?:из памяти модели|требует сверки)[^()]*\)/gi, "").replace(/[ ,;]*(?:из памяти модели|требует сверки)/gi, "").replace(/[ ,;]+(?=\s*\||\n)/g, "");
     doc = applyHumanReview(doc, a);
+    if (/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ/im.test(doc) && !/^Модель ИИ:/m.test(doc)) doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*\n)/im, "$1\n" + modelLine() + "\n");
     var dts = doc.match(/(?<![\d.])\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})(?![\d.])/g);
     if (dts) doc = "> Проверка перед выдачей: в тексте найдены календарные даты (" + dts.slice(0, 3).join(", ") + "). Замените их на сутки госпитализации (Д0, Д+N) до сохранения.\n\n" + doc;
     return doc;
@@ -1649,7 +1670,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     if (!sample) return;
     curId = String(Date.now());
     var chart = els.text.value.trim();
-    BSCALE = 1; RULES = selectRules(chart); skillABytesCache = null;
+    BSCALE = 1; RULES = selectRules(chart); skillABytesCache = null; RUN_MODELS = {};
     ctl = new AbortController();
     els.run.disabled = true; els.stop.hidden = false; els.s3.hidden = false;
     els.saveRow.hidden = true; els.counters.hidden = true; els.report.innerHTML = "";
@@ -1904,6 +1925,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     var tabs = mdTables(block), rec = { expertise_no: "", history_no: "", audit_kind: "", age_sex: "", diagnosis: "", stage: "", period: "", outcome: "",
       tactic: "", tactic_reason: "", counters: {}, iks: {}, conclusion_code: "", noted: "", human_review: { required: false, criteria: [] },
       sections: [], findings: [], systemic_errors: [], nurse_errors: [], recommendations: [], ai_status: "предварительная машинная экспертиза; итоговое решение, подписи и оценку врача выносит врач-эксперт" };
+    var mm = block.match(/^Модель ИИ:\s*уровень\s*([^;\n]*?)(?:\s*\([^)]*\))?\s*(?:;\s*идентификатор модели:\s*([^\n]*))?$/m);
+    rec.ai_model = mm ? { tier: (mm[1] || "").trim(), model: /не сообщ/.test(mm[2] || "") ? "" : (mm[2] || "").trim() } : { tier: "", model: "" };
     var tm = block.match(/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*?№\s*([^\n]*)/im); if (tm) rec.expertise_no = tm[1].replace(/[_\s]+$/, "").trim();
     tabs.forEach(function (t) {
       var h0 = t.head[0] || "", hd = t.heading || "";
