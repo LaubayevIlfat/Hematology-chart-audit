@@ -658,7 +658,9 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   function sigOf(raw) {
     var s = { iin: {}, hist: {}, fio: {}, dob: {} }, m, re;
     re = /(?<!\d)(\d{3}[ -]?\d{3}[ -]?\d{3}[ -]?\d{3})(?!\d)/g; while ((m = re.exec(raw)) !== null) s.iin[m[1].replace(/\D/g, "")] = 1;
-    re = /(?:истори\S*\s+болезни|медицинск\S*\s+карт\S*|карт\S*\s+стационарного\s+больного|номер\s+истории|№\s*ИБ|ИБ\s*№)\s*[:|]?\s*№?\s*([0-9][0-9\/\-]*)/gi; while ((m = re.exec(raw)) !== null) s.hist[m[1]] = 1;
+    [/(?:истори\S*\s+болезни|номер\s+истории|№\s*(?:ИБ|истории)|(?<![А-Яа-яЁё])ИБ|(?<![А-Яа-яЁё])и\/б|ист\.?\s*бол\.?)\s*[:|]?\s*№?\s*[:.]?\s*([0-9][0-9\/\-]*)/gi,
+     /карт\S*(?:\s+[а-яё]+){0,3}\s*[:|]?\s*№\s*[:.]?\s*([0-9][0-9\/\-]*)/gi,
+     /(?:№|номер)\s*(?:медицинской\s+|амбулаторной\s+|стационарной\s+)?карты\s*[:|]?\s*([0-9][0-9\/\-]*)/gi].forEach(function (r) { while ((m = r.exec(raw)) !== null) s.hist[m[1]] = (s.hist[m[1]] || 0) + 1; });
     re = /ФИО[^\n:|]{0,40}[:|]\s*([А-ЯЁ][а-яё\-]+\s+[А-ЯЁ][а-яё\-]+(?:\s+[А-ЯЁ][а-яё\-]+)?)/g; while ((m = re.exec(raw)) !== null) s.fio[m[1].toLowerCase()] = 1;
     re = /дата\s+рожд\S*[^\n\d]{0,12}(\d{2}\.\d{2}\.\d{4})/gi; while ((m = re.exec(raw)) !== null) s.dob[m[1]] = 1;
     return s;
@@ -902,7 +904,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   }
 
   // Номер истории болезни берётся из текста автоматически, если он в тексте один; ручной ввод в поле имеет приоритет.
-  function autoHist() { var hs = Object.keys(sigOf(els.text.value).hist); return hs.length === 1 ? hs[0] : ""; }
+  function topKey(o) { var best = "", n = 0; Object.keys(o || {}).forEach(function (k) { if (o[k] > n) { n = o[k]; best = k; } }); return best; }
+  function autoHist() { return topKey(sigOf(els.text.value).hist); }
   function refresh() {
     var raw = els.text.value, len = raw.trim().length;
     var dd = splitDocs(raw), multi = dd.length >= 2 && currentMode() !== "joint";
@@ -974,7 +977,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   // Реквизиты по документам пакета: на каждый документ своя карточка (№ экспертизы, № истории) и выбор истории, к которой он относится.
   // Заключение выдаётся на историю; реквизиты берутся из карточек её документов и выводятся в плашке заключения вместе с номерами документов.
   var HFD = {}, DOCGRP = {};
-  function docDetHist(d) { return Object.keys((META[+d.n] || {}).hist || {})[0] || ""; }
+  function docDetHist(d) { return topKey((META[+d.n] || {}).hist) || topKey(sigOf(d.text).hist); }
   function groupDocsFinal(docs, attach) {
     var auto = groupDocs(docs, attach), lab = {}, any = false;
     auto.forEach(function (g, gi) { g.forEach(function (d) { lab[d.n] = DOCGRP[d.n] || (gi + 1); if (DOCGRP[d.n]) any = true; }); });
@@ -1210,6 +1213,15 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     if (h.yes.length) doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*\n)/im, "$1\n> **Показание для экспертизы человеком: ТРЕБУЕТСЯ** (" + h.yes.join(", ") + "). Критические замечания — в разделе 3а.\n");
     return doc;
   }
+  // Подставляет значение в строку таблицы реквизитов; если строки нет, добавляет её после разделителя таблицы раздела 1–2.
+  function setReq(doc, labelRe, label, val) {
+    var re = new RegExp("^(\\|\\s*" + labelRe + "[^|\\n]*\\|)[^\\n]*$", "im");
+    if (re.test(doc)) return doc.replace(re, function (m, p) { return p + " " + val + " |"; });
+    var sec = doc.search(/^#{2,3}\s*1[–-]2\./m); if (sec < 0) return doc;
+    var sep = doc.slice(sec).match(/^\|[\s:|-]*-{2,}[\s:|-]*\|[ \t]*$/m); if (!sep) return doc;
+    var at = sec + sep.index + sep[0].length;
+    return doc.slice(0, at) + "\n| " + label + " | " + val + " |" + doc.slice(at);
+  }
   function finalizeDoc(doc, a) {
     if (doc.indexOf("⟦ИКС⟧") >= 0) doc = doc.split("⟦ИКС⟧").join(computeIks(doc, a));
     doc = doc.replace(/\s*\((?:[^()]*?)(?:из памяти модели|требует сверки)[^()]*\)/gi, "").replace(/[ ,;]*(?:из памяти модели|требует сверки)/gi, "").replace(/[ ,;]+(?=\s*\||\n)/g, "");
@@ -1217,8 +1229,15 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       if (/^\|\s*Условия оказания помощи\s*\|/im.test(doc)) doc = doc.replace(/^\|\s*Условия оказания помощи\s*\|[^\n]*/im, careRow(RUN_CARE));
       else doc = doc.replace(/^(\|\s*Диагноз[^\n]*\n)/im, "$1" + careRow(RUN_CARE) + "\n");
     }
-    var hNo = RUN_HIST_NO || autoHist();
-    if (hNo) doc = doc.replace(/^(\|\s*[^|\n]*истории болезни[^|\n]*\|)[^\n]*$/im, function (m, p) { return p + " " + hNo + " |"; });
+    if (/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ/im.test(doc)) {
+      var hNo = RUN_HIST_NO || autoHist(), eNo = RUN_EXP || els.expNo.value.trim();
+      if (eNo) {
+        if (/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*№/im.test(doc)) doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*?№)[^\n]*$/im, function (m, p) { return p + " " + eNo; });
+        else doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*)$/im, function (m, p) { return p + " № " + eNo; });
+        doc = setReq(doc, "(?:номер|№)\\s*экспертизы", "Номер экспертизы", eNo);
+      }
+      if (hNo) doc = setReq(doc, "[^|\\n]*истории болезни", "№ истории болезни", hNo);
+    }
     doc = applyHumanReview(doc, a);
     if (/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ/im.test(doc) && !/^Модель ИИ:/m.test(doc)) doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*\n)/im, "$1\n" + modelLine() + "\n");
     var dts = doc.match(/(?<![\d.])\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})(?![\d.])/g);
