@@ -1248,6 +1248,15 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
         doc = setReq(doc, "(?:номер|№)\\s*экспертизы", "Номер экспертизы", eNo);
       }
       if (hNo) doc = setReq(doc, "[^|\\n]*истории болезни", "№ истории болезни", hNo);
+      // Резерв: если раздела-таблицы нет или значение не встало, строка добавляется под заголовок «1–2» (или под заголовок заключения).
+      var secRe = /^#{2,3}\s*1[–-]2\.[^\n]*$/m;
+      function addLine(line) {
+        if (secRe.test(doc)) doc = doc.replace(secRe, function (m) { return m + "\n\n" + line; });
+        else doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*)$/im, function (m) { return m + "\n\n" + line; });
+      }
+      var sec12 = (doc.match(/^#{2,3}\s*1[–-]2\.[^\n]*\n[\s\S]*?(?=^#{1,3}\s|(?![\s\S]))/m) || [doc.slice(0, 1500)])[0];
+      if (hNo && sec12.indexOf(hNo) < 0) addLine("**№ истории болезни:** " + hNo);
+      if (eNo && sec12.indexOf(eNo) < 0 && doc.indexOf(eNo) < 0) addLine("**Номер экспертизы:** " + eNo);
     }
     doc = applyHumanReview(doc, a);
     if (/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ/im.test(doc) && !/^Модель ИИ:/m.test(doc)) doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*\n)/im, "$1\n" + modelLine() + "\n");
