@@ -527,7 +527,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     s3: $("s3"), phase: $("phase"), bar: $("barFill"), report: $("report"), counters: $("counters"),
     saveRow: $("saveRow"), saveStatus: $("saveStatus"), expNo: $("expNo") };
   var SKEY = "expertiza-saved-v1", SAVED_MAX = 8, curId = null, saveTimer = null, restoring = false;
-  var sample = null, downloads = null, ctl = null, fullText = "", RUN_HIST = "", RUN_HIST_NO = "", RUN_SUFFIX = "", RUN_EXP = "", HF_SIG = "";
+  var sample = null, downloads = null, ctl = null, fullText = "", RUN_HIST = "", RUN_HIST_NO = null, RUN_SUFFIX = "", RUN_EXP = "", HF_SIG = "";
 
   // ---------- Capabilities ----------
   (async function () {
@@ -661,6 +661,15 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     [/(?:истори\S*\s+болезни|номер\s+истории|№\s*(?:ИБ|истории)|(?<![А-Яа-яЁё])ИБ|(?<![А-Яа-яЁё])и\/б|ист\.?\s*бол\.?)\s*[:|]?\s*№?\s*[:.]?\s*([0-9][0-9\/\-]*)/gi,
      /карт\S*(?:\s+[а-яё]+){0,3}\s*[:|]?\s*№\s*[:.]?\s*([0-9][0-9\/\-]*)/gi,
      /(?:№|номер)\s*(?:медицинской\s+|амбулаторной\s+|стационарной\s+)?карты\s*[:|]?\s*([0-9][0-9\/\-]*)/gi].forEach(function (r) { while ((m = r.exec(raw)) !== null) s.hist[m[1]] = (s.hist[m[1]] || 0) + 1; });
+    // Резервный поиск: слово «история», «ИБ», «и/б» или «карта» и ближайшее число на той же строке (не дата, не ИИН).
+    if (!Object.keys(s.hist).length) {
+      re = /(?:истори\S*|(?<![А-Яа-яЁё])ИБ(?![А-Яа-яЁё])|(?<![А-Яа-яЁё])и\/б(?![А-Яа-яЁё])|карт[аыуе]?(?![А-Яа-яЁё]))[^\n\d]{0,45}?(\d[\d\/\-]{2,})/gi;
+      while ((m = re.exec(raw)) !== null) {
+        var v = m[1].replace(/[\/\-]+$/, "");
+        if (/^\d{12}$/.test(v) || /^\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}$/.test(v) || /^\d{4}-\d{2}-\d{2}$/.test(v)) continue;
+        s.hist[v] = (s.hist[v] || 0) + 1;
+      }
+    }
     re = /ФИО[^\n:|]{0,40}[:|]\s*([А-ЯЁ][а-яё\-]+\s+[А-ЯЁ][а-яё\-]+(?:\s+[А-ЯЁ][а-яё\-]+)?)/g; while ((m = re.exec(raw)) !== null) s.fio[m[1].toLowerCase()] = 1;
     re = /дата\s+рожд\S*[^\n\d]{0,12}(\d{2}\.\d{2}\.\d{4})/gi; while ((m = re.exec(raw)) !== null) s.dob[m[1]] = 1;
     return s;
@@ -905,6 +914,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
 
   // Номер истории болезни берётся из текста автоматически, если он в тексте один; ручной ввод в поле имеет приоритет.
   function topKey(o) { var best = "", n = 0; Object.keys(o || {}).forEach(function (k) { if (o[k] > n) { n = o[k]; best = k; } }); return best; }
+  // В пакетном режиме номер берётся только из документов своей истории (null означает «не пакет»).
+  function histNoNow() { return RUN_HIST_NO !== null ? RUN_HIST_NO : autoHist(); }
   function autoHist() { return topKey(sigOf(els.text.value).hist); }
   function refresh() {
     var raw = els.text.value, len = raw.trim().length;
@@ -1230,7 +1241,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       else doc = doc.replace(/^(\|\s*Диагноз[^\n]*\n)/im, "$1" + careRow(RUN_CARE) + "\n");
     }
     if (/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ/im.test(doc)) {
-      var hNo = RUN_HIST_NO || autoHist(), eNo = RUN_EXP || els.expNo.value.trim();
+      var hNo = histNoNow(), eNo = RUN_EXP || els.expNo.value.trim();
       if (eNo) {
         if (/^#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*№/im.test(doc)) doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*?№)[^\n]*$/im, function (m, p) { return p + " " + eNo; });
         else doc = doc.replace(/^(#\s*(?:ПРОЕКТ\s+)?ЗАКЛЮЧЕНИЕ[^\n]*)$/im, function (m, p) { return p + " № " + eNo; });
@@ -1289,7 +1300,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       "- Отвечай по-русски, оформляй markdown: заголовки #, таблицы, списки. Буквенные коды З1, З2, Н и коды вида З1-01 не используй нигде (ни в рабочих данных, ни в заключении). Ошибка определяется кодом ЕК ФСМС (обязателен у каждой находки); находки нумеруй «Находка 1, 2…» по тяжести; класс пиши словами: «Повлияло на исход», «Риск для пациента», «Оформление».",
       (chart !== null && /^=== ДОКУМЕНТ \d+ ===$/m.test(chart.text)) ? "- Текст состоит из нескольких документов ОДНОГО пациента (например, амбулаторная карта, стационар, выписки, лабораторные и инструментальные протоколы), разделённых строками «=== ДОКУМЕНТ N ===». Это один случай и одна экспертиза: собери единую хронологию по всем документам, сопоставь данные между ними, расхождения между документами (даты, дозы, диагнозы, коды, масса) оформляй как находки по общим правилам, находки не группируй по документам и не дублируй одну и ту же ошибку из разных документов. В шапке перечисли состав материалов (какие документы представлены, каких не хватает); в находках ссылайся на документ как «док. N» и день Д…, N — только номер из разделителя." : "",
       "- Условия оказания помощи: " + (RUN_CARE ? "задал эксперт: " + CARE_RU[RUN_CARE] + " (используй именно их)" : "определи по документам (круглосуточный стационар, дневной стационар или амбулаторный приём; признаки: лист назначений и ежедневные дневники при круглосуточном стационаре, посещение с выпиской в тот же день при дневном стационаре, приём врача с рекомендациями при амбулаторном приёме); если определить нельзя — отметь «не определены»") + ".",
-      "- Реквизиты: номер экспертизы: " + (RUN_EXP ? RUN_EXP : els.expNo.value.trim() ? (els.expNo.value.trim() + (RUN_SUFFIX ? "/" + RUN_SUFFIX : "")) : "не присвоен (вносит человек)") + "; № истории болезни: " + (RUN_HIST_NO || autoHist() || "не указан") + ".",
+      "- Реквизиты: номер экспертизы: " + (RUN_EXP ? RUN_EXP : els.expNo.value.trim() ? (els.expNo.value.trim() + (RUN_SUFFIX ? "/" + RUN_SUFFIX : "")) : "не присвоен (вносит человек)") + "; № истории болезни: " + (histNoNow() || "не указан") + ".",
       "",
       chart === null ? "" : ("=== ТЕКСТ ИСТОРИИ БОЛЕЗНИ" + (chart.digest ? " (СЖАТАЯ ВЫЖИМКА: исходный текст сокращён по частям; дозы, время и значения сохранены дословно, но отдельные детали могли быть опущены; не делай выводов об отсутствии записи по выжимке, помечай такие случаи «требует уточнения»)" : "") + " ===\n" + chart.text + "\n=== КОНЕЦ ТЕКСТА ИСТОРИИ БОЛЕЗНИ ===")
     ].join("\n");
@@ -1602,7 +1613,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       if (kept) { fullText = kept; render(fullText); els.saveRow.hidden = false; }
       els.phase.textContent = errText(e); els.phase.className = "status err";
     } finally {
-      RUN_HIST = ""; RUN_SUFFIX = ""; RUN_EXP = ""; ctl = null; els.stop.hidden = true; refresh();
+      RUN_HIST = ""; RUN_HIST_NO = null; RUN_SUFFIX = ""; RUN_EXP = ""; ctl = null; els.stop.hidden = true; refresh();
     }
   }
 
@@ -1914,7 +1925,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
   async function buildDocx(text) {
     var metaParts = [];
     if (els.expNo.value.trim()) metaParts.push("Экспертиза № " + xe(els.expNo.value.trim()));
-    if (RUN_HIST_NO || autoHist()) metaParts.push("История болезни № " + xe(RUN_HIST_NO || autoHist()));
+    if (histNoNow()) metaParts.push("История болезни № " + xe(histNoNow()));
     var meta = metaParts.join("   ");
     var files = docxFiles(mdToDocxBody(text), "Внутренняя экспертиза качества", meta);
     var zip = new JSZip();
