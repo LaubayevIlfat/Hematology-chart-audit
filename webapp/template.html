@@ -1366,10 +1366,26 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     return parts.map(function (p, i) { return { body: p, ctx: i ? ctx : "", overlap: i ? tailLines(parts[i - 1], OV) : "", period: periodOf(p) }; });
   }
   // Единицы разбора: документ целиком или его части. Документ больше лимита режется по смысловым границам.
+  function docRange(ns) {
+    var a = ns.map(Number), out = [], i = 0;
+    while (i < a.length) { var j = i; while (j + 1 < a.length && a[j + 1] === a[j] + 1) j++; out.push(j - i >= 2 ? a[i] + "–" + a[j] : a.slice(i, j + 1).join(", ")); i = j + 1; }
+    return out.join(", ");
+  }
   function unitsFor(docs) {
-    var units = [];
+    var units = [], pack = [], packB = 0, limit = Math.floor(auditBudget() * 0.9);
+    function flush() {
+      if (!pack.length) return;
+      if (pack.length === 1) units.push({ docN: pack[0].n, text: pack[0].text, part: 0, parts: 1, id: "док. " + pack[0].n });
+      else units.push({ docN: docRange(pack.map(function (d) { return d.n; })), multi: pack.length, text: pack.map(function (d) { return "=== ДОКУМЕНТ " + d.n + " ===\n" + d.text; }).join("\n\n"), part: 0, parts: 1, id: "док. " + docRange(pack.map(function (d) { return d.n; })) });
+      pack = []; packB = 0;
+    }
     docs.forEach(function (d) {
-      if (bytes(d.text) <= auditBudget()) { units.push({ docN: d.n, text: d.text, part: 0, parts: 1, id: "док. " + d.n }); return; }
+      var db = bytes(d.text);
+      if (db <= auditBudget()) {
+        if (pack.length && packB + db + 40 > limit) flush();
+        pack.push(d); packB += db + 40; return;
+      }
+      flush();
       var ps = splitSemantic(d.text);
       if (!ps) { units.push({ docN: d.n, text: d.text, part: 0, parts: 1, id: "док. " + d.n, tooBig: true }); return; }
       ps.forEach(function (p, i) {
@@ -1379,16 +1395,20 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
         units.push({ docN: d.n, text: t, part: i + 1, parts: ps.length, period: p.period, id: "док. " + d.n + ", ч. " + (i + 1) });
       });
     });
+    flush();
     return units;
   }
   // Свод при нехватке места обходится без выжимок обзоров, поэтому их объём в расчёт числа этапов не входит.
   function skillNoDigBytes() { return skillABytes() - (RULES.dig ? bytes(RULES.dig) + 80 : 0); }
-  function stageLimit(n) { return Math.max(2500, Math.min(10000, Math.floor((capB() - skillNoDigBytes() - extraBytes() - 9000) / n / 2.2))); }
+  function stageLimit(n) { return Math.max(unitsFit(n) ? 2500 : 6000, Math.min(10000, Math.floor((capB() - skillNoDigBytes() - extraBytes() - 9000) / n / 2.2))); }
+  // Много фрагментов не причина отказа: отчёты этапов сводятся группами в несколько приёмов (consolidate). Отказ только при неразрезаемом документе или чрезмерном числе этапов.
+  function covNote(r) { return r && r.units > 1 ? "> Использованы все загруженные документы: этапов разбора " + r.units + (r.rounds ? ", отчёты этапов сводились группами (" + r.rounds + " раз)" : "") + ".\n\n" : ""; }
+  function unitsOk(units) { return units.length <= 120 && !units.some(function (u) { return u.tooBig; }); }
   function unitsFit(n) { return Math.floor((capB() - skillNoDigBytes() - extraBytes() - 9000) / n / 2.2) >= 2500; }
 
   function promptStage(u, k, n) {
-    var what = u.part ? "часть " + u.part + " из " + u.parts + " документа " + u.docN + " (документ больше лимита одного запроса и разрезан по смысловым границам: разделы, даты дневников, записи листа назначений; период части по записям: " + u.period + ")" : "документ " + u.docN;
-    return common({ text: u.text, digest: false }, SET_A) + "\n\n=== ЗАДАНИЕ: ЭТАП " + k + " ИЗ " + n + " (" + (u.part ? "ЧАСТЬ ДОКУМЕНТА" : "ОДИН ДОКУМЕНТ") + ") ===\n" +
+    var what = u.part ? "часть " + u.part + " из " + u.parts + " документа " + u.docN + " (документ больше лимита одного запроса и разрезан по смысловым границам: разделы, даты дневников, записи листа назначений; период части по записям: " + u.period + ")" : (u.multi ? "группа из " + u.multi + " документов (" + u.docN + "; каждый начинается со строки «=== ДОКУМЕНТ N ===», ссылайся на номер документа)" : "документ " + u.docN);
+    return common({ text: u.text, digest: false }, SET_A) + "\n\n=== ЗАДАНИЕ: ЭТАП " + k + " ИЗ " + n + " (" + (u.part ? "ЧАСТЬ ДОКУМЕНТА" : u.multi ? "ГРУППА ДОКУМЕНТОВ" : "ОДИН ДОКУМЕНТ") + ") ===\n" +
       "Это " + what + " одной истории болезни. Фрагменты разбираются по очереди, затем сводятся в единое заключение отдельным запросом. Разбери только этот фрагмент по правилам навыка." +
       (u.part ? " Справка из начала документа и перекрытие с предыдущей частью даны только для контекста: находки по ним не оформляй (их оформляют соответствующие части), но используй их, чтобы понимать диагноз, план и предшествующие события." : "") +
       " Не делай выводов об отсутствии того, что может находиться в других фрагментах; выводы, для которых нужны другие фрагменты (связь назначения с осложнением, исход, выписка), вынеси в вопросы к своду.\n" +
@@ -1466,7 +1486,8 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     }
   }
   async function auditUnits(units, prefix, ph, bar) {
-    var stages = [], n = units.length, partA = "", partB = "", pre = prefix ? prefix + ": " : "";
+    var stages = [], n = units.length, partA = "", partB = "", pre = prefix ? prefix + ": " : "", rounds = 0;
+    if (!unitsFit(n)) ph(pre + "много фрагментов (" + n + "): все они будут разобраны, затем отчёты сведутся группами в несколько приёмов.");
     for (var k = 0; k < n; k++) {
       var u = units[k];
       ph(pre + "этап " + (k + 1) + " из " + n + " — " + u.id + ".");
@@ -1474,12 +1495,12 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       rs.forEach(function (t) { stages.push(t); }); render(stages.join("\n\n")); bar(4 + (k + 1) / n * 50);
     }
     var a = null, mcap = capB() - 4000;
-    for (var att = 0; att < 5 && !a; att++) {
+    for (var att = 0; att < 9 && !a; att++) {
       var mergeP = promptMerge(stages, n, false);
       if (bytes(mergeP) > mcap) mergeP = promptMerge(stages, n, true);
       if (bytes(mergeP) > mcap) {
         var cs = await consolidate(stages, ph, att > 1);
-        if (cs) { stages = cs; continue; }
+        if (cs) { stages = cs; rounds++; continue; }
         stages = shrinkStages(stages, Math.max(0.4, 1 - (bytes(mergeP) - mcap + 2000) / Math.max(1, stages.reduce(function (x, t) { return x + bytes(t); }, 0)))); continue;
       }
       ph(pre + "свод — единая хронология, сверка, находки.");
@@ -1487,7 +1508,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       catch (e) {
         if (!isBig(e)) throw e;
         var c2 = await consolidate(stages, ph, true);
-        if (c2) stages = c2; else stages = shrinkStages(stages, 0.7);
+        if (c2) { stages = c2; rounds++; } else stages = shrinkStages(stages, 0.7);
       }
     }
     if (!a) throw { code: "too_big", message: "отчёты по фрагментам не удалось уместить в запрос свода; исключите часть документов", text: stages.join("\n\n") };
@@ -1495,7 +1516,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     ph(pre + "свод — системные причины, рекомендации, проект заключения.");
     var b = await sampleB(partA, function (o) { render(partA + "\n\n" + o.text); });
     partB = b.text;
-    return { partA: partA, partB: partB, stages: stages, appendix: ""};
+    return { partA: partA, partB: partB, stages: stages, appendix: "", rounds: rounds, units: n };
   }
 
   function promptBatch(items) {
@@ -1559,7 +1580,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
         var obj = { text: text, digest: false }, note = "", head = hc, done = reports.join("\n\n---\n\n"), a = null, b = null;
         if (bytes(text) > auditBudget()) {
           var units = unitsFor(g.length === 1 ? [{ n: g[0].n, text: g[0].text }] : g);
-          if (unitsFit(units.length) && !units.some(function (u) { return u.tooBig; })) {
+          if (unitsOk(units)) {
             var res = await withRetry(function () { return auditUnits(units, label, ph, function () {}); }, ph, label);
             a = { text: res.partA }; b = { text: res.partB };
             head += "> " + label + ": текст больше лимита одного запроса, разобран по фрагментам (" + units.length + ") со сводом.\n\n";
@@ -1577,7 +1598,7 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
             if (!isBig(eb) || obj.digest) throw eb;
             rescale(text, 0.6); ph(label + ": запрос не принят по размеру, документы разбираются по отдельности со сводом.");
             var units2 = unitsFor(g.length === 1 ? [{ n: g[0].n, text: g[0].text }] : g);
-            if (!unitsFit(units2.length) || units2.some(function (u) { return u.tooBig; })) throw eb;
+            if (!unitsOk(units2)) throw eb;
             var res2 = await withRetry(function () { return auditUnits(units2, label, ph, function () {}); }, ph, label);
             a = { text: res2.partA }; b = { text: res2.partB };
             head += "> " + label + ": документы разобраны по отдельности со сводом (фрагментов: " + units2.length + ").\n\n";
@@ -1765,10 +1786,10 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
       async function jointUnits() {
         var jd = docsRun.length ? docsRun : [{ n: 1, text: chart }];
         var ju = unitsFor(jd);
-        if (unitsFit(ju.length) && !ju.some(function (u) { return u.tooBig; })) {
+        if (unitsOk(ju)) {
           var jr = await auditUnits(ju, "", function (t) { els.phase.textContent = t; }, function (v) { els.bar.style.width = v + "%"; });
           var jn = "> " + (docsRun.length >= 2 ? "Документы одного пациента разобраны как хранилище: каждый документ (или его часть, если он больше лимита запроса) разобран отдельным запросом, затем отчёты сведены в один единый отчёт" : "Текст больше лимита одного запроса: разрезан по смысловым границам") + " (фрагментов: " + ju.length + "; с перекрытием и справкой из начала документа).\n\n";
-          fullText = jn + compose(jr.partA, jr.partB); render(fullText);
+          fullText = jn + covNote(jr) + compose(jr.partA, jr.partB); render(fullText);
           showCounters(jr.partB); if (els.counters.hidden) showCounters(jr.partA);
           els.bar.style.width = "100%"; els.phase.textContent = "Готово: разобрано по фрагментам (" + ju.length + ") со сводом. Проверьте расчёты и классы: итог за экспертом."; els.saveRow.hidden = false;
           return true;
@@ -1815,10 +1836,10 @@ button.skin[data-skin="divid"] i { background: linear-gradient(135deg, #101d3b, 
     try {
       prepareRules(chart);
       var units = unitsFor(docsRun);
-      if (units.some(function (u) { return u.tooBig; }) || !unitsFit(units.length)) throw { code: "too_big", message: "документов или частей слишком много для одного свода (" + units.length + "); исключите часть документов" };
+      if (!unitsOk(units)) throw { code: "too_big", message: "один из документов не удалось разрезать по смысловым границам или этапов больше 120 (" + units.length + "); исключите часть документов" };
       res = await auditUnits(units, "", ph, bar);
       var split = units.filter(function (u) { return u.part; }).length;
-      fullText = (split ? "> Документы больше лимита одного запроса разрезаны по смысловым границам (частей: " + split + ").\n\n" : "") + compose(res.partA, res.partB);
+      fullText = covNote(res) + (split ? "> Документы больше лимита одного запроса разрезаны по смысловым границам (частей: " + split + ").\n\n" : "") + compose(res.partA, res.partB);
       render(fullText); showCounters(res.partB); if (els.counters.hidden) showCounters(res.partA);
       bar(100); ph("Готово: фрагменты разобраны по отдельности (" + units.length + ") и сведены в единое заключение. Проверьте расчёты и классы: итог за экспертом.");
       els.saveRow.hidden = false;
