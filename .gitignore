@@ -1,2 +1,4 @@
 webapp/page.html
 cases/
+local/.env
+dist/
