@@ -25,10 +25,19 @@
     }
     if (!resp.ok || !resp.body) throw mkErr("server", "локальный сервер ответил кодом " + resp.status);
     var reader = resp.body.getReader(), dec = new TextDecoder("utf-8"), buf = "", text = "", info = {}, err = null;
+    // Страница при каждом onText заново отрисовывает отчёт, поэтому обновления не чаще раза в 300 мс (иначе длинный ответ подвешивает вкладку).
+    var last = 0, timer = null, finished = false;
+    function push() {
+      if (typeof opts.onText !== "function" || finished) return;
+      var now = Date.now();
+      if (now - last >= 300) { last = now; try { opts.onText({ text: text }); } catch (e) {} }
+      else if (!timer) timer = setTimeout(function () { timer = null; if (finished) return; last = Date.now(); try { opts.onText({ text: text }); } catch (e) {} }, 300 - (now - last));
+    }
+    function stop() { finished = true; if (timer) { clearTimeout(timer); timer = null; } }
     function handle(line) {
       if (!line.trim()) return;
       var m; try { m = JSON.parse(line); } catch (e) { return; }
-      if (m.t) { text += m.t; if (typeof opts.onText === "function") { try { opts.onText({ text: text }); } catch (e) {} } }
+      if (m.t) { text += m.t; push(); }
       else if (m.meta) info = m.meta;
       else if (m.error) err = m;
     }
@@ -41,7 +50,9 @@
         while ((i = buf.indexOf("\n")) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(i + 1); }
       }
       buf += dec.decode(); handle(buf);
+      stop();
     } catch (e) {
+      stop();
       if (ctrl.signal.aborted) throw mkErr("cancelled", "Остановлено");
       throw mkErr("network", "соединение с локальным сервером прервано");
     }
